@@ -539,7 +539,7 @@ class Storage:
                 [(user_id, source, e) for e in external_ids])
 
     def current_course_keys(self, user_id):
-        return {(r[0], r[1]) for r in self._conn.execute(
+        return {(r[0], r[1]) for r in self.read_all(
             "SELECT source, external_id FROM current_courses WHERE user_id=?",
             (user_id,))}
 
@@ -736,6 +736,8 @@ class Storage:
         """Archive this portal's rows before unlinking. Preserve other sources."""
         with self.atomic(), self.transaction() as conn:
             for source in sources:
+                conn.execute("DELETE FROM current_courses WHERE user_id=? AND source=?",
+                             (student, source))
                 if not self.has_portal_data(student, source):
                     continue
                 rows = {}

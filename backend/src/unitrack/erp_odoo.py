@@ -155,14 +155,15 @@ def parse_attendance_cards(body: str, *, now: datetime) -> list[ErpCourse]:
         path = urllib.parse.urlsplit(href).path
         if "attendance" not in path.lower():
             continue
-        if path.rstrip("/").endswith("/student/attendance"):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
+        if (path.rstrip("/").endswith("/student/attendance")
+                and not (query.get("id") or query.get("course_id"))):
             continue  # the list page itself, not a course detail
         found = raw.find(href, search_from)
         char_pos = found if found >= 0 else search_from
         if found >= 0:
             search_from = found + len(href)
         detail_id = path.rstrip("/").rsplit("/", 1)[-1]
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
         if not detail_id or detail_id in ("attendance",):
             detail_id = (query.get("id") or query.get("course_id") or [""])[0]
         external_id = f"erp-course-{detail_id}" if detail_id else \
@@ -190,8 +191,7 @@ def parse_attendance_cards(body: str, *, now: datetime) -> list[ErpCourse]:
                                 if urllib.parse.urlsplit(href).query else ""),
             term_label=term_label,
             future=is_future_term(term_label, now)))
-    if not courses and "active classes" not in text.lower() \
-            and "attendance" not in text.lower():
+    if not courses and "active classes" not in text.lower():
         raise ValueError(
             "logged in, but the ERP attendance page was not recognised "
             "(session may have expired or the layout changed); stopped, "
@@ -206,7 +206,7 @@ def parse_attendance_cards(body: str, *, now: datetime) -> list[ErpCourse]:
 def _labelled_number(text: str, labels: tuple[str, ...]) -> int | None:
     for label in labels:
         match = re.search(
-            rf"(?i)\b{label}\b\s*[:\-]?\s*(\d+)?", text)
+            rf"(?i)\b{label}\b\s*[:\-]?\s*(?:(\d+)(?![\d./%-]))?", text)
         if match:
             return int(match.group(1)) if match.group(1) else None
     return None
@@ -227,7 +227,7 @@ def parse_attendance_detail(body: str) -> tuple[int | None, int | None, int]:
         "present classes", "present"))
     # Detail rows: table rows carrying a date or a present/absent mark.
     rows = 0
-    present_rows = 0
+    present_rows = marked_rows = 0
     for row_html in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", body or ""):
         row_text = " ".join(re.sub(r"<[^>]+>", " ", row_html).split())
         if not row_text or re.search(r"(?i)\b(date|conducted|attended)\b",
@@ -237,11 +237,13 @@ def parse_attendance_detail(body: str) -> tuple[int | None, int | None, int]:
         if re.search(r"\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}", row_text) \
                 or re.search(r"(?i)\b(present|absent|leave)\b", row_text):
             rows += 1
+            if re.search(r"(?i)\b(present|absent|leave)\b", row_text):
+                marked_rows += 1
             if re.search(r"(?i)\bpresent\b", row_text):
                 present_rows += 1
-    if conducted is None and rows:
+    if conducted is None and rows and marked_rows == rows:
         conducted = rows
-    if attended is None and rows:
+    if attended is None and rows and marked_rows == rows == conducted:
         attended = present_rows
     return conducted, attended, rows
 
@@ -292,6 +294,8 @@ def fetch_erp_snapshot(session, *, source: str,
     subjects: list[SourceSubject] = []
     attendance: list[SourceAttendance] = []
     blank = 0
+    if len(current) > 40:
+        warnings.append(f"Only the first 40 of {len(current)} eligible courses were checked.")
     for course in current[:40]:  # bounded detail fetches
         detail = session.request("GET", f"{base}{course.detail_path}")
         pages.append(urllib.parse.urlsplit(course.detail_path).path)
@@ -310,7 +314,11 @@ def fetch_erp_snapshot(session, *, source: str,
             # ERP's default 100% here is not real attendance.
             blank += 1
             continue
-        attended = attended or 0
+        if attended is None:
+            warnings.append(
+                f"{course.name}: missing attended count. Skipped this course "
+                "because its attendance could not be verified.")
+            continue
         if attended > conducted:
             warnings.append(
                 f"{course.name}: attended ({attended}) is more than "

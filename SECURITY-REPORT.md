@@ -98,6 +98,20 @@ account reused v1, and a changed layout required a new review for v2.
 - Plain HTTP on a home network exposes credentials to network observers.
   Use loopback for sensitive testing. Push notifications are unavailable.
 
+## Student dashboard and portal reviews
+
+The LMS and ERP adapters use separate sign-ins and explicit confirmations.
+The enrollment endpoint returns import timestamps for the signed-in user.
+Signing out or receiving an invalid-session response clears the dashboard,
+review, calendar and dialog contents. Only the display preferences for
+theme and motion persist in local storage. The service worker caches the
+static shell and excludes authenticated API paths.
+
+The combined flow was exercised with simulated pages. See
+[portal status](PORTAL-STATUS.md) for the access and verification limits.
+Plain HTTP exposes credentials and session data to network interception.
+Use loopback on the host PC or trusted HTTPS for sensitive sign-ins.
+
 ## Portal scraper flow (added after the auth/admin build)
 
 `backend/src/unitrack/portal_scraper.py` + `POST /portal/scrape`,

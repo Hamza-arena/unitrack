@@ -632,6 +632,7 @@ class ScrapeReview:
             "portal_origin": self.portal_origin,
             "uni_id": self.uni_id,
             "adapter_version": self.adapter_version,
+            "builtin_adapter": self.builtin_adapter,
             "reused_existing": self.reused_existing,
             "regenerated": self.regenerated,
             "landing_path": self.landing_path,
@@ -1044,11 +1045,17 @@ class PortalScraperFlow:
         uni = self.registry.student_uni(student)
         sources = institution_sources(uni) if uni else set()
         db = self.service.storage
-        return {"university": uni,
-                "origins": sorted(origin for source in sources
-                                   if db.has_portal_data(student, source)
-                                   and (origin := db.portal_origin(source))),
-                "confirmed": any(db.has_portal_data(student, s) for s in sources)}
+        confirmed = [s for s in sources if db.has_portal_data(student, s)]
+        imports = {}
+        for source in confirmed:
+            origin = db.portal_origin(source)
+            if origin:
+                imported = db.last_updated(source, student)
+                imports[origin] = imported.isoformat() if imported else None
+        updated = db.last_updated(user_id=student)
+        return {"university": uni, "origins": sorted(imports),
+                "imported_at": imports, "confirmed": bool(confirmed),
+                "last_updated_utc": updated.isoformat() if updated else None}
 
     def reset_university(self, student: str, *, admin_id: str | None = None) -> None:
         db = self.service.storage

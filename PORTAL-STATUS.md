@@ -70,6 +70,20 @@ operator credentials outside version control. The Android project is a
 debug WebView wrapper. Release signing, a hosted origin, app updates and
 push delivery have not been verified.
 
+## Combined review with simulated records, 22 December 2026
+
+The test fixtures produce seven Moodle subjects, 18 assignments and 18
+quizzes. Odoo contributes three attendance records for existing courses.
+The combined view contains seven courses with 40 of 46 classes attended.
+These numbers belong to test accounts only. Tests exercise either order
+of confirmation, repeat imports, a separate student, old courses with
+the same name, manual entries and an administrator reset.
+
+Per-portal import times change on confirmation. The refresh control
+reads local records. A new sign-in and review are required for each
+update from a portal. Check the warnings for skipped courses, incomplete
+attendance or missing deadlines before accepting a preview.
+
 ## ERP adapter (simulated, 22 December 2026)
 
 A hand-written Odoo attendance adapter now reads `/student/attendance`

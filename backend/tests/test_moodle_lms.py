@@ -17,7 +17,6 @@ from unitrack.moodle_lms import (  # noqa: E402
 from unitrack.portal_scraper import PortalResponse, PortalScraperFlow  # noqa: E402
 from unitrack.registry import AdapterRegistry, portal_key  # noqa: E402
 from unitrack.service import UniTrackService  # noqa: E402
-from unitrack.storage import Storage  # noqa: E402
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 COURSES = [
@@ -103,9 +102,9 @@ class FakeMoodleTransport:
 
 class MoodleAdapterTests(unittest.TestCase):
     def make_flow(self):
-        storage = Storage(":memory:")
-        service = UniTrackService(storage)
-        registry = AdapterRegistry(storage)
+        service = UniTrackService(":memory:", clock=lambda: NOW)
+        self.addCleanup(service.close)
+        registry = AdapterRegistry(service.storage, clock=lambda: NOW)
         flow = PortalScraperFlow(service, registry,
                                  transport=FakeMoodleTransport(),
                                  clock=lambda: NOW, sleeper=lambda s: None,

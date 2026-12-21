@@ -18,7 +18,6 @@ from unitrack.erp_odoo import (  # noqa: E402
 from unitrack.portal_scraper import PortalResponse, PortalScraperFlow  # noqa: E402
 from unitrack.registry import AdapterRegistry, portal_key  # noqa: E402
 from unitrack.service import UniTrackService  # noqa: E402
-from unitrack.storage import Storage  # noqa: E402
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 CURRENT = [
@@ -93,7 +92,7 @@ class FakeErpTransport:
                         '<input type="submit" value="Log in"></form>')
         if url.endswith("/web/login") and method == "POST":
             # Uppercase ID case must reach the ERP exactly as typed.
-            assert data["login"] == "SU92-BSAIM-F24-107", data["login"]
+            assert data["login"] == "TEST-ERP-001"
             return resp(303, "", {"location": "/my/home"},
                         ["session_id=abc; Path=/"])
         if url.endswith("/my/home"):
@@ -116,9 +115,9 @@ class FakeErpTransport:
 
 class ErpAdapterTests(unittest.TestCase):
     def make_flow(self, include_current=True):
-        storage = Storage(":memory:")
-        service = UniTrackService(storage)
-        registry = AdapterRegistry(storage)
+        service = UniTrackService(":memory:", clock=lambda: NOW)
+        self.addCleanup(service.close)
+        registry = AdapterRegistry(service.storage, clock=lambda: NOW)
         transport = FakeErpTransport(include_current)
         flow = PortalScraperFlow(service, registry, transport=transport,
                                  clock=lambda: NOW,
@@ -129,12 +128,41 @@ class ErpAdapterTests(unittest.TestCase):
         uni = portal_key("https://erp.superior.edu.pk:443")
         return flow.start_scrape(
             "student-1", uni, "https://erp.superior.edu.pk/web/login",
-            "SU92-BSAIM-F24-107", "simulated-secret")
+            "TEST-ERP-001", "simulated-secret")
 
     def test_future_term_detection(self):
         self.assertTrue(is_future_term("Spring 2027", NOW))
         self.assertFalse(is_future_term("Fall 2026", NOW))
         self.assertFalse(is_future_term("Spring 2026", NOW))
+
+    def test_query_course_links_and_unrecognised_layout(self):
+        body = ('<h2>Fall 2026</h2><a href="/student/attendance">Attendance</a>'
+                '<a href="/student/attendance?course_id=107">Robotics</a>')
+        cards = parse_attendance_cards(body, now=NOW)
+        self.assertEqual([c.external_id for c in cards], ["erp-course-107"])
+        with self.assertRaises(ValueError):
+            parse_attendance_cards("<h1>Attendance unavailable</h1>", now=NOW)
+
+    def test_missing_attended_value_is_not_zero(self):
+        page = '<p>Classes Conducted: 20</p><p>Classes Attended:</p>'
+        row = '<tr><td>2026-11-02</td><td>Present</td></tr>'
+        self.assertEqual(parse_attendance_detail(page + row), (20, None, 1))
+        self.assertEqual(parse_attendance_detail(page + '0'), (20, 0, 0))
+        self.assertEqual(parse_attendance_detail(row.replace("Present", "Unknown")),
+                         (None, None, 1))
+        flow, service, transport = self.make_flow()
+        original = transport.request
+
+        def incomplete(method, url, **kwargs):
+            if url.endswith("/attendance/101"):
+                return PortalResponse(200, url, {}, page, [])
+            return original(method, url, **kwargs)
+
+        transport.request = incomplete
+        review = self.scrape(flow)
+        self.assertEqual(review.counts["attendance"], 2)
+        self.assertTrue(any("missing attended count" in note for note in review.warnings))
+        self.assertFalse(service.list_subjects("student-1"))
 
     def test_cards_tagged_by_term(self):
         courses = parse_attendance_cards(attendance_page(), now=NOW)
@@ -230,6 +258,76 @@ class ErpAdapterTests(unittest.TestCase):
         keys = service.storage.current_course_keys("student-1")
         self.assertIn(("superior-university-pk", "moodle-course-53517"),
                       keys)
+
+    def test_current_lms_and_erp_keep_manual_courses_and_hide_retakes(self):
+        from unitrack.adapters import SourceSnapshot, SourceSubject, SourceWorkItem
+        from unitrack.models import UserSettings
+        flow, service, _ = self.make_flow()
+        uid, source = "student-1", "superior-university-pk"
+        name = "Machine Learning (Theory)"
+        service.manual_subject({"name": name, "code": "CAI601420"}, uid)
+        service.manual_subject({"name": "Independent study"}, uid)
+        service.import_snapshot(SourceSnapshot(
+            source=source,
+            subjects=[SourceSubject("moodle-course-" + term, name, "CAI601420")
+                      for term in ("previous", "current")],
+            work_items=[SourceWorkItem(term, "moodle-course-" + term, term,
+                                       "assignment", NOW, "pending")
+                        for term in ("previous", "current")]), now=NOW, user_id=uid)
+        service.storage.set_current_courses(uid, source, ["moodle-course-current"])
+        review = self.scrape(flow)
+        self.assertTrue(review.summary_dict()["builtin_adapter"])
+        self.assertEqual(flow.enrollment(uid)["imported_at"], {})
+        flow.confirm_review(review.review_id, student_id=uid, acknowledge_extracted=True)
+        self.assertEqual(len(service.list_subjects(uid)), 3)
+        self.assertEqual([i["title"] for i in service.assignments(NOW, user_id=uid)],
+                         ["current"])
+        self.assertEqual(len(service.attendance_report(uid)), 3)
+        state = flow.enrollment(uid)
+        self.assertEqual(state["imported_at"], {review.portal_origin: NOW.isoformat()})
+        self.assertEqual(flow.enrollment("student-2")["imported_at"], {})
+        service.update_settings(UserSettings(current_courses_only=False), uid)
+        self.assertEqual(len(service.list_subjects(uid)), 6)
+        self.assertEqual(len(service.assignments(NOW, user_id=uid)), 2)
+        flow.reset_university(uid, admin_id="admin")
+        self.assertEqual(service.storage.current_course_keys(uid), set())
+        self.assertEqual(len(service.list_subjects(uid)), 2)
+
+    def test_both_simulated_portals_in_either_order_and_repeat_import(self):
+        from test_moodle_lms import FakeMoodleTransport
+        uid = "student-1"
+        for first in ("lms", "erp"):
+            with self.subTest(first=first):
+                flow, service, _ = self.make_flow()
+                lms = PortalScraperFlow(
+                    service, AdapterRegistry(service.storage, clock=lambda: NOW),
+                    transport=FakeMoodleTransport(), clock=lambda: NOW,
+                    sleeper=lambda _: None, delay_seconds=0)
+                other = "erp" if first == "lms" else "lms"
+                for name in (first, other, first):
+                    if name == "lms":
+                        review = lms.start_scrape(
+                            uid, portal_key("https://lms.superior.edu.pk:443"),
+                            "https://lms.superior.edu.pk/local/mycustomlogin/index.php",
+                            "student1", "simulated-secret")
+                        source = lms
+                    else:
+                        review = self.scrape(flow)
+                        source = flow
+                    source.confirm_review(review.review_id, student_id=uid,
+                                          acknowledge_extracted=True)
+                subjects = service.list_subjects(uid)
+                self.assertEqual(len(subjects), 7)
+                tasks = service.assignments(NOW, user_id=uid)
+                self.assertEqual(len(tasks), 36)
+                self.assertEqual(sum(t["kind"] == "quiz" for t in tasks), 18)
+                self.assertTrue({t["subject_id"] for t in tasks} <= {s.id for s in subjects})
+                report = service.attendance_report(uid)
+                self.assertEqual(sum(r["total_classes"] > 0 for r in report), 3)
+                self.assertEqual(sum(r["total_classes"] for r in report), 46)
+                self.assertEqual(sum(r["present_classes"] for r in report), 40)
+                self.assertEqual(len(flow.enrollment(uid)["imported_at"]), 2)
+                self.assertEqual(service.list_subjects("student-2"), [])
 
 
 if __name__ == "__main__":

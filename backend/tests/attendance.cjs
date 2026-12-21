@@ -27,4 +27,6 @@ for(const [limit,present,status,miss,needed] of [
     `That brings you to ${projected}% attendance.`));
 }
 assert.equal(vm.runInContext('clampLimit(100)',context),99);
-console.log('Attendance matrix 6/6 + threshold cap passed');
+assert.match(context.result({present:0,total:0}),/No classes recorded/);
+assert.equal(context.standing({present:0,total:0}).status,'Unknown');
+console.log('Attendance matrix 6/6 + threshold cap and unrecorded classes passed');

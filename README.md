@@ -25,6 +25,32 @@ with Skip to an honest empty dashboard. Demo accounts/data exist only
 behind the explicit `--demo` flag. The 75% attendance minimum is a default
 setting, not a verified university rule.
 
+## Student dashboard
+
+Choose **LMS** in University portal for Superior Moodle assignments and
+quizzes. Check the course list, deadlines, status and import notes before
+confirming. Choose **ERP** separately for recorded attendance. Confirming
+one review leaves the other account unchanged. Each tile shows its last
+confirmed import. **Other** accepts a custom university portal link.
+The dashboard refresh button reloads saved data. A new portal import
+requires a fresh sign-in and review.
+
+The current courses setting keeps manual subjects visible. Matching
+LMS and ERP courses appear together when their names agree and their
+course codes are compatible. Check **Settings → Current courses only**
+if a course is missing. Turning it off reveals older and unmatched rows.
+Unknown attendance means no recorded total is available.
+
+Select a dashboard count to view the matching task list. Filter by
+subject, assignment or quiz, and submission status. Dates use Pakistan
+time. Later this week runs from tomorrow through Sunday. Marking work
+submitted only updates UniTrack.
+
+Both built-in adapters have been tested with simulated records. Read
+[the portal status](PORTAL-STATUS.md) before using university records.
+For real sign-ins, use localhost on the PC or a trusted HTTPS deployment.
+The phone connection over plain LAN HTTP is unencrypted.
+
 ## Run
 
 Use Python 3.10+ with IANA time zone data available to `zoneinfo`.
@@ -150,6 +176,7 @@ cd backend
 PYTHONPATH=src python3 -m unittest discover -s tests
 node --check ../frontend/app.js
 node tests/attendance.cjs
+node tests/deadlines.cjs
 ```
 
 ## How the pieces fit
