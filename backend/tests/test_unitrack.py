@@ -341,10 +341,10 @@ class HttpApiTests(unittest.TestCase):
                            {"email": "student@example.com",
                             "password": "Password123", "display_name": "Student"})
             token["value"] = auth["token"]
-            status, _ = call("POST", "/subjects", {"id": "cs", "name": "Data Structures"})
+            status, subject = call("POST", "/subjects", {"name": "Data Structures"})
             self.assertEqual(status, 201)
             status, _ = call("POST", "/attendance",
-                             {"subject_id": "cs", "total_classes": 20, "present_classes": 18})
+                             {"subject_id": subject["id"], "total_classes": 20, "present_classes": 18})
             self.assertEqual(status, 201)
             _, attendance = call("GET", "/attendance")
             self.assertEqual(attendance["subjects"][0]["can_miss"], 4)

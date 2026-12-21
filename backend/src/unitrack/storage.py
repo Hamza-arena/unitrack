@@ -24,7 +24,7 @@ from .models import (
     parse_datetime,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LEGACY_USER_ID = 'local'
 
 
@@ -120,7 +120,7 @@ class Storage:
 
     # -- schema -----------------------------------------------------------
     def _migrate(self) -> None:
-        """Schema v3: multi-user pipeline.
+        """Schema v4 adds personal events and the new-item queue to v3.
 
         Student data tables carry ``user_id`` and composite keys, so the
         same subject/task ids can exist for different users and every query
@@ -169,6 +169,13 @@ class Storage:
                     last_seen_at_utc TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+                CREATE TABLE IF NOT EXISTS personal_events (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    id TEXT NOT NULL, title TEXT NOT NULL,
+                    starts_at TEXT NOT NULL, detail TEXT NOT NULL,
+                    created_at TEXT NOT NULL, PRIMARY KEY(user_id, id));
+                CREATE INDEX IF NOT EXISTS idx_personal_events
+                    ON personal_events(user_id, starts_at);
                 CREATE TABLE IF NOT EXISTS login_attempts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     email_norm TEXT NOT NULL,
@@ -217,6 +224,11 @@ class Storage:
                     title TEXT NOT NULL, body TEXT NOT NULL,
                     fired_at_utc TEXT NOT NULL,
                     PRIMARY KEY(user_id, dedupe_key));
+                CREATE TABLE IF NOT EXISTS pending_new_items (
+                    user_id TEXT NOT NULL, item_id TEXT NOT NULL,
+                    PRIMARY KEY(user_id, item_id),
+                    FOREIGN KEY(user_id, item_id)
+                        REFERENCES work_items(user_id, id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS sync_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
                     started_at_utc TEXT NOT NULL, finished_at_utc TEXT,
@@ -514,7 +526,49 @@ class Storage:
         data["reminder_offsets_seconds"] = tuple(data.get("reminder_offsets_seconds", ()))
         return UserSettings(**data)
 
+    # -- personal calendar ------------------------------------------------
+    def list_events(self, uid: str) -> list[dict]:
+        return [dict(row) for row in self.read_all(
+            "SELECT id,title,starts_at,detail,created_at FROM personal_events "
+            "WHERE user_id=? ORDER BY starts_at,id", (uid,))]
+
+    def save_event(self, uid: str, event_id: str, title: str, starts_at: datetime,
+                   detail: str, created_at: datetime | None) -> dict | None:
+        with self.transaction() as conn:
+            if created_at is None:
+                changed = conn.execute(
+                    "UPDATE personal_events SET title=?,starts_at=?,detail=? WHERE user_id=? AND id=?",
+                    (title, _iso(starts_at), detail, uid, event_id))
+                if not changed.rowcount:
+                    return None
+            else:
+                conn.execute("INSERT INTO personal_events(user_id,id,title,starts_at,detail,created_at) "
+                             "VALUES(?,?,?,?,?,?)",
+                             (uid, event_id, title, _iso(starts_at), detail, _iso(created_at)))
+            return dict(conn.execute(
+                "SELECT id,title,starts_at,detail,created_at FROM personal_events "
+                "WHERE user_id=? AND id=?", (uid, event_id)).fetchone())
+
+    def delete_event(self, uid: str, event_id: str) -> bool:
+        with self.transaction() as conn:
+            return bool(conn.execute("DELETE FROM personal_events WHERE user_id=? AND id=?",
+                                     (uid, event_id)).rowcount)
+
     # -- notification log -------------------------------------------------
+    def queue_new_items(self, items: list[WorkItem], user_id: str) -> None:
+        with self.transaction() as conn:
+            conn.executemany("INSERT OR IGNORE INTO pending_new_items VALUES(?,?)",
+                             [(user_id, item.id) for item in items])
+
+    def queued_item_ids(self, user_id: str) -> set[str]:
+        return {row["item_id"] for row in self.read_all(
+            "SELECT item_id FROM pending_new_items WHERE user_id=?", (user_id,))}
+
+    def dequeue_item(self, item_id: str, user_id: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM pending_new_items WHERE user_id=? AND item_id=?",
+                         (user_id, item_id))
+
     def notification_already_sent(self, dedupe_key: str,
                                   user_id: str = LEGACY_USER_ID) -> bool:
         row = self._conn.execute(

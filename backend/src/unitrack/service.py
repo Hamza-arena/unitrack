@@ -6,6 +6,7 @@ all rules live here and in the calculator/notifications modules.
 from __future__ import annotations
 
 import hashlib
+from uuid import uuid4
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from .models import (
     ValidationError,
     WorkItem,
     WorkStatus,
+    parse_datetime,
     require_aware,
 )
 from .notifications import (
@@ -32,6 +34,34 @@ from .repositories import StudentDataRepository
 from .storage import LEGACY_USER_ID, Storage
 
 Clock = Callable[[], datetime]
+
+
+class FieldError(ValidationError):
+    def __init__(self, name: str, message: str):
+        super().__init__(message)
+        self.field = name
+
+
+def _allow_fields(data: dict, *fields: str) -> None:
+    unknown = set(data) - set(fields)
+    if unknown:
+        name = sorted(unknown)[0]
+        raise FieldError(name, f"Unknown field {name}")
+
+
+def _text(data: dict, name: str, length: int, required: bool = True) -> str:
+    value = data.get(name, "")
+    if (not isinstance(value, str) or len(value.strip()) > length
+            or (required and not value.strip())):
+        raise FieldError(name, f"Enter {name.replace('_', ' ')} (up to {length} characters).")
+    return value.strip()
+
+
+def _instant(data: dict, field: str) -> datetime:
+    try:
+        return parse_datetime(data.get(field), field)
+    except (ValidationError, OverflowError) as exc:
+        raise FieldError(field, "Enter a valid date and time with a time zone.") from exc
 
 
 def _utc_now() -> datetime:
@@ -115,6 +145,48 @@ class UniTrackService:
         return self.storage.save_settings(settings, user_id)
 
     # -- manual CRUD ------------------------------------------------------
+    def manual_subject(self, data: dict, uid: str) -> Subject:
+        _allow_fields(data, "name", "code", "teacher", "allow_duplicate")
+        name = _text(data, "name", 150)
+        code = _text(data, "code", 40, False)
+        teacher = _text(data, "teacher", 100, False)
+        if data.get("allow_duplicate") is not True:
+            for row in self.list_subjects(uid):
+                if (row.name.casefold() == name.casefold()
+                        or (code and code.casefold() == (row.code or "").casefold())):
+                    raise FieldError("duplicate", "A subject with this name or code already exists.")
+        return self.add_subject(Subject(uuid4().hex, name, code, teacher), uid)
+
+    def _manual_subject_id(self, data: dict, uid: str) -> str:
+        subject_id = _text(data, "subject_id", 100)
+        subject = self.storage.get_subject(subject_id, uid)
+        if not subject or subject.source != "manual":
+            raise FieldError("subject_id", "Choose one of your manual subjects.")
+        return subject_id
+
+    def manual_task(self, data: dict, uid: str) -> WorkItem:
+        _allow_fields(data, "subject_id", "title", "kind", "deadline", "description", "status")
+        subject_id = self._manual_subject_id(data, uid)
+        if data.get("kind") not in ("assignment", "quiz"):
+            raise FieldError("kind", "Choose assignment or quiz.")
+        if data.get("status", "pending") not in ("pending", "submitted"):
+            raise FieldError("status", "Choose pending or submitted.")
+        return self.add_work_item(WorkItem(
+            uuid4().hex, subject_id, _text(data, "title", 200), data["kind"],
+            _instant(data, "deadline"), status=data.get("status", "pending"),
+            description=_text(data, "description", 2000, False)), uid)
+
+    def manual_attendance(self, data: dict, uid: str) -> AttendanceRecord:
+        _allow_fields(data, "subject_id", "total_classes", "present_classes")
+        subject_id = self._manual_subject_id(data, uid)
+        for field in ("total_classes", "present_classes"):
+            if type(data.get(field)) is not int or not 0 <= data[field] <= 9999:
+                raise FieldError(field, "Enter a whole number between 0 and 9,999.")
+        if data["present_classes"] > data["total_classes"]:
+            raise FieldError("present_classes", "Present cannot exceed total classes.")
+        return self.set_attendance(AttendanceRecord(
+            subject_id, data["total_classes"], data["present_classes"]), uid)
+
     def add_subject(self, subject: Subject, user_id: str = LEGACY_USER_ID) -> Subject:
         result = self.storage.upsert_subject(subject, user_id)
         self.storage.touch_last_updated(self.now(), user_id=user_id)
@@ -164,6 +236,20 @@ class UniTrackService:
         self.storage.touch_last_updated(self.now(), user_id=user_id)
         subjects = {s.id: s for s in self.data.subjects(user_id)}
         return self._item_view(saved, subjects, self.now(), self.get_settings(user_id))
+
+    # -- personal calendar ------------------------------------------------
+    def events(self, uid: str) -> list[dict]:
+        return self.storage.list_events(uid)
+
+    def save_event(self, uid: str, data: dict, event_id: str | None = None) -> dict | None:
+        _allow_fields(data, "title", "starts_at", "detail")
+        return self.storage.save_event(
+            uid, event_id or uuid4().hex, _text(data, "title", 70),
+            _instant(data, "starts_at"), _text(data, "detail", 500, False),
+            self.now() if event_id is None else None)
+
+    def delete_event(self, uid: str, event_id: str) -> bool:
+        return self.storage.delete_event(uid, event_id)
 
     # -- views ------------------------------------------------------------
     def _item_view(self, item: WorkItem, subjects: dict[str, Subject],
@@ -280,29 +366,53 @@ class UniTrackService:
         settings = self.get_settings(user_id)
         subjects = {s.id: s for s in self.data.subjects(user_id)}
         sent = self.storage.sent_notification_keys(user_id)
-        notifications = due_deadline_notifications(
-            self.data.work_items(user_id), subjects, settings, now_utc, sent)
+        items = self.data.work_items(user_id)
+        notifications = due_deadline_notifications(items, subjects, settings, now_utc, sent)
         notifications += attendance_notifications(
             self.data.attendance(user_id), subjects, settings, now_utc, sent)
+        if new_items is None and settings.new_item_alerts_enabled:
+            queued = self.storage.queued_item_ids(user_id)
+            new_items = [i for i in items if i.id in queued
+                         and effective_status(i, now_utc) == WorkStatus.PENDING]
         if new_items:
             notifications += new_item_notifications(new_items, subjects, settings, now_utc, sent)
         notifications.sort(key=lambda n: (n.due_at, n.dedupe_key))
         if mark_sent:
-            for notification in notifications:
-                self.storage.mark_notification_sent(
-                    notification.dedupe_key, notification.kind,
-                    notification.title, notification.body, now_utc,
-                    user_id=user_id)
+            self.mark_notifications_sent(notifications, now_utc, user_id)
         return notifications
 
     def mark_notifications_sent(self, notifications: list[Notification],
                                 now: Optional[datetime] = None,
                                 user_id: str = LEGACY_USER_ID) -> int:
         now_utc = require_aware(now, "now") if now else self.now()
-        return sum(
-            1 for n in notifications
-            if self.storage.mark_notification_sent(n.dedupe_key, n.kind, n.title, n.body, now_utc, user_id=user_id)
-        )
+        count = 0
+        with self.storage.atomic():
+            for n in notifications:
+                count += self.storage.mark_notification_sent(
+                    n.dedupe_key, n.kind, n.title, n.body, now_utc, user_id=user_id)
+                if n.kind == "new_item" and n.work_item_id:
+                    self.storage.dequeue_item(n.work_item_id, user_id)
+        return count
+
+    def inbox(self, uid: str, displayed: list[str] | None = None) -> dict:
+        # When both windows elapsed while offline show only the more recent one.
+        due = self.due_notifications(user_id=uid)
+        latest = {n.work_item_id: n for n in due if n.kind == "deadline_reminder"}
+        visible = [n for n in due if n.kind != "deadline_reminder"
+                   or latest[n.work_item_id] == n]
+        if displayed is None:
+            return {"notifications": [n.to_dict() for n in visible[:100]],
+                    "unread_count": len(visible)}
+        if (not isinstance(displayed, list) or len(displayed) > 100
+                or not all(isinstance(key, str) for key in displayed)):
+            raise FieldError("keys", "Supply up to 100 notification keys.")
+        keys = set(displayed)
+        selected = [n for n in visible if n.dedupe_key in keys]
+        reminders = {n.work_item_id for n in selected if n.kind == "deadline_reminder"}
+        self.mark_notifications_sent(
+            [n for n in due if n in selected or
+             (n.kind == "deadline_reminder" and n.work_item_id in reminders)], user_id=uid)
+        return {"marked": len(selected), "unread_count": len(visible)-len(selected)}
 
     # -- sync / import ----------------------------------------------------
     @staticmethod
@@ -409,6 +519,10 @@ class UniTrackService:
             result.attendance_updated += 1
 
         fetched_at = snapshot.fetched_at or now_utc
+        if result.new_items and self.get_settings(user_id).new_item_alerts_enabled:
+            self.storage.queue_new_items([i for i in result.new_items
+                                          if effective_status(i, now_utc) == WorkStatus.PENDING],
+                                         user_id)
         self.storage.touch_last_updated(fetched_at, source=snapshot.source,
                                         user_id=user_id)
         self.storage.touch_last_updated(now_utc, user_id=user_id)

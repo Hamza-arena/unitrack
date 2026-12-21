@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -21,17 +22,18 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .adapters import SampleAdapter
 from .auth import (AuthError, AuthService, DEMO_ADMIN_EMAIL, DEMO_ADMIN_PASSWORD,
                    DEMO_STUDENT_EMAIL, DEMO_STUDENT_PASSWORD)
-from .models import AttendanceRecord, Subject, UserSettings, ValidationError, WorkItem
-from .portal_scraper import PortalScraperError, PortalScraperFlow
+from .models import Subject, UserSettings, ValidationError
+from .manual_import import CSV_TEMPLATE, MAX_IMPORT_BYTES
+from .portal_scraper import CaptchaOtpError, PortalScraperError, PortalScraperFlow
 from .registry import AdapterRegistry
 from .repositories import User
 from .seed import seed_demo
-from .service import UniTrackService
+from .service import FieldError, UniTrackService
 
 _API_PREFIXES = (
     "/health", "/dashboard", "/assignments", "/attendance", "/subjects",
     "/settings", "/notifications", "/work-items", "/sync", "/seed",
-    "/portal",
+    "/portal", "/manual", "/events",
     "/auth", "/admin",
 )
 _PUBLIC_POSTS = {"/auth/signup", "/auth/login"}
@@ -87,9 +89,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _body(self) -> dict:
+    def _body(self, max_bytes: int = _MAX_BODY) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
-        if length > _MAX_BODY:
+        if length < 0 or length > max_bytes:
+            # Windows can reset the connection before the client receives 413
+            # if the socket closes over unread request bytes. Drain briefly,
+            # never allocating or parsing the oversized body.
+            remaining = min(length, max_bytes + 65536)
+            until = time.monotonic() + 0.25
+            self.connection.settimeout(0.1)
+            try:
+                while remaining > 0 and time.monotonic() < until:
+                    chunk = self.rfile.read1(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+            finally:
+                self.connection.settimeout(None)
             raise AuthError("request body too large", 413)
         if length == 0:
             return {}
@@ -170,6 +188,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.dashboard(user_id=uid))
             elif parsed.path == "/portal/enrollment":
                 self._send(200, self.portal_flow.enrollment(uid))
+            elif parsed.path == "/manual/template":
+                self._send(200, {"csv": CSV_TEMPLATE})
+            elif parsed.path == "/events":
+                self._send(200, {"events": self.service.events(uid)})
             elif parsed.path == "/assignments":
                 include = query.get("include_submitted", ["true"])[0].lower() != "false"
                 self._send(200, {"items": self.service.assignments(
@@ -180,9 +202,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, {"subjects": [
                     _subject_dict(s) for s in self.service.list_subjects(uid)]})
             elif parsed.path == "/notifications/due":
-                mark = query.get("mark_sent", ["false"])[0].lower() == "true"
-                notes = self.service.due_notifications(mark_sent=mark, user_id=uid)
-                self._send(200, {"notifications": [n.to_dict() for n in notes]})
+                self._send(200, self.service.inbox(uid))
             elif parsed.path == "/settings":
                 self._send(200, _settings_dict(self.service.get_settings(uid)))
             elif parsed.path == "/admin/users":
@@ -212,10 +232,45 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValidationError, ValueError) as exc:
             self._send(400, {"error": str(exc)})
 
+    def _event_request(self, *, delete: bool) -> None:
+        path = urlparse(self.path).path
+        if not path.startswith("/events/") or path.count("/") != 2 or not path[8:]:
+            self._send(404, {"error": "not found"})
+            return
+        try:
+            uid = self._require_user().id
+            event_id = path[8:]
+            if delete:
+                result = {"ok": True} if self.service.delete_event(uid, event_id) else None
+            else:
+                result = self.service.save_event(uid, self._body(), event_id)
+            self._send(200 if result else 404, result or {"error": "Event not found."})
+        except AuthError as exc:
+            self._send(exc.status, {"error": str(exc)})
+        except FieldError as exc:
+            self._send(400, {"error": str(exc), "field": exc.field})
+        except (ValueError, RecursionError):
+            self._send(400, {"error": "Invalid event request."})
+
+    def do_PUT(self) -> None:
+        self._event_request(delete=False)
+
+    def do_DELETE(self) -> None:
+        self._event_request(delete=True)
+
     # -- POST -------------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         try:
+            if parsed.path == "/manual/import":
+                user = self._require_user()
+                # Allow escaped JSON overhead only here. Recheck decoded file bytes.
+                data = self._body(6 * MAX_IMPORT_BYTES + 128)
+                if isinstance(data.get("content"), str) and len(data["content"].encode()) > MAX_IMPORT_BYTES:
+                    raise AuthError("File exceeds 1 MB", 413)
+                review = self.portal_flow.start_manual_review(user.id, data)
+                self._send(200, {"review": review.summary_dict()})
+                return
             data = self._body()
             if parsed.path == "/auth/signup":
                 user = self.auth.signup(
@@ -248,11 +303,13 @@ class _Handler(BaseHTTPRequestHandler):
 
             user = self._require_user()
             uid = user.id
-            if parsed.path == "/subjects":
-                subject = self.service.add_subject(Subject(**data), uid)
+            if parsed.path == "/events":
+                self._send(201, self.service.save_event(uid, data))
+            elif parsed.path == "/subjects":
+                subject = self.service.manual_subject(data, uid)
                 self._send(201, _subject_dict(subject))
             elif parsed.path == "/work-items":
-                item = self.service.add_work_item(WorkItem(**data), uid)
+                item = self.service.manual_task(data, uid)
                 self._send(201, {"id": item.id, "title": item.title})
             elif parsed.path.startswith("/work-items/") and \
                     parsed.path.endswith("/status"):
@@ -264,7 +321,7 @@ class _Handler(BaseHTTPRequestHandler):
                     item_id, data.get("status", ""), uid)
                 self._send(200, view)
             elif parsed.path == "/attendance":
-                record = self.service.set_attendance(AttendanceRecord(**data), uid)
+                record = self.service.manual_attendance(data, uid)
                 self._send(201, {"subject_id": record.subject_id,
                                  "total_classes": record.total_classes,
                                  "present_classes": record.present_classes,
@@ -281,6 +338,10 @@ class _Handler(BaseHTTPRequestHandler):
                 settings = self.service.update_settings(
                     UserSettings(**merged), uid)
                 self._send(200, _settings_dict(settings))
+            elif parsed.path == "/notifications/mark-sent":
+                if set(data) != {"keys"} or data["keys"] is None:
+                    raise FieldError("keys", "Provide the displayed notification keys.")
+                self._send(200, self.service.inbox(uid, data["keys"]))
             elif parsed.path == "/portal/change-university":
                 if data != {"confirm": True} or data["confirm"] is not True:
                     raise ValidationError("Confirm the university change first.")
@@ -299,11 +360,17 @@ class _Handler(BaseHTTPRequestHandler):
                 # Portal secret is used for this one login only: never
                 # stored, logged, or echoed back.  Imports nothing --
                 # the student reviews the numbers first.
-                review = self.portal_flow.start_scrape(
-                    uid, data.get("uni_id", ""), data.get("portal_url", ""),
-                    data.get("username", ""), data.get("password", ""),
-                    user_id=uid)
-                data.clear()
+                try:
+                    review = self.portal_flow.start_scrape(
+                        uid, data.get("uni_id", ""), data.get("portal_url", ""),
+                        data.get("username", ""), data.get("password", ""),
+                        user_id=uid)
+                except CaptchaOtpError as exc:
+                    # A supported manual-only portal is a routing decision.
+                    self._send(200, {"route": "manual", "code": exc.code, "message": str(exc)})
+                    return
+                finally:
+                    data.clear()
                 self._send(200, {"review": review.summary_dict()})
             elif parsed.path == "/portal/scrape/confirm":
                 result = self.portal_flow.confirm_review(
@@ -336,7 +403,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(exc.status, {"error": str(exc)})
         except PortalScraperError as exc:
             self._send(exc.status, {"error": str(exc), "code": exc.code})
-        except (ValidationError, TypeError) as exc:
+        except FieldError as exc:
+            self._send(400, {"error": str(exc), "field": exc.field})
+        except (ValueError, TypeError, RecursionError) as exc:
             self._send(400, {"error": str(exc)})
 
 

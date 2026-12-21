@@ -104,8 +104,8 @@ def due_deadline_notifications(
                     continue
                 result.append(Notification(
                     dedupe_key=key, kind="deadline_reminder",
-                    title=f"{item.title} due in {_offset_label(offset)}",
-                    body=f"{subject_name} {item.kind.value} deadline is approaching.",  # type: ignore[union-attr]
+                    title=f"{_offset_label(offset).replace(' ', '-').rstrip('s')} reminder · {item.title}",
+                    body=f"{subject_name} · Due {deadline.astimezone(settings.timezone):%d %b, %H:%M} {settings.timezone_name}",
                     due_at=fire_at, subject_id=item.subject_id, work_item_id=item.id,
                 ))
 
@@ -133,8 +133,8 @@ def new_item_notifications(
         result.append(Notification(
             dedupe_key=key, kind="new_item",
             title=f"New {item.kind.value}: {item.title}",  # type: ignore[union-attr]
-            body=f"{subject_name} deadline {item.deadline.isoformat()}.",  # type: ignore[union-attr]
-            due_at=now_utc, subject_id=item.subject_id, work_item_id=item.id,
+            body=f"{subject_name} · Due {item.deadline.astimezone(settings.timezone):%d %b, %H:%M} {settings.timezone_name}",
+            due_at=item.created_at or now_utc, subject_id=item.subject_id, work_item_id=item.id,
         ))
     return result
 

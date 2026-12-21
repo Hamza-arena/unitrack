@@ -118,7 +118,7 @@ function left(date) {
 }
 const pages = {overview:'Overview',tasks:'Tasks',attendance:'Attendance',calendar:'Calendar',settings:'Settings',portal:'Portal'};
 const prefs = {day:true,hours:true,newTask:true,warning:true,motion:true};
-let view='signup', filter='All', group='Pending', period='Week', selected=today(), read=false;
+let view='signup', filter='All', group='Pending', period='Week', selected=today(), unreadCount=0;
 let authToken = sessionStorage.getItem('unitrack-token') || '';
 let currentUser = null;
 let authError = '';
@@ -145,7 +145,8 @@ const PORTAL_ERRORS = {
 function portalErrorHtml(){
   if(!portalError) return '';
   const [title,help] = PORTAL_ERRORS[portalErrorCode] || ['Could not connect', portalError];
-  return `<div class="portal-alert" role="alert"><strong>${esc(title)}</strong><p>${esc(help)}</p>${portalErrorCode&&PORTAL_ERRORS[portalErrorCode]?`<small>${esc(portalError)}</small>`:''}</div>`;
+  return `<div class="portal-alert" role="alert"><strong>${esc(title)}</strong><p>${esc(help)}</p>${portalErrorCode&&PORTAL_ERRORS[portalErrorCode]?`<small>${esc(portalError)}</small>`:''}
+    <button class="link wide" type="button" data-cmd="manual">Add manually</button></div>`;
 }
 function portalProgressHtml(){
   if(!portalBusy) return '';
@@ -153,7 +154,6 @@ function portalProgressHtml(){
 }
 const firstName = () => (currentUser?.display_name || 'Student').split(' ')[0];
 let seconds=25*60, finish=0, duration=25, focusCourse=0;
-let noticesEnabled = () => prefs.day||prefs.hours||prefs.newTask||prefs.warning;
 const brand = `<img src="assets/mark.svg" alt="" width="39" height="39">UniTrack`;
 const avatar = `<img class="avatar" src="assets/student.svg" alt="" width="40" height="40">`;
 const control = (cmd,label,symbol,extra='') => `<button class="square ${extra}" data-cmd="${cmd}" aria-label="${label}" title="${label}">${icon(symbol)}</button>`;
@@ -164,7 +164,7 @@ function nav(mobile) {
 function header(){
   $('#header').innerHTML=`<div class="wrap bar"><button class="brand" data-go="overview">${brand}</button>
     <nav aria-label="Main">${nav(false)}</nav>
-    <div class="actions">${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon')}${control('search','Search','search')}${control('inbox','Notifications','bell',!read&&noticesEnabled()?'unread':'')}
+    <div class="actions">${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon')}${control('search','Search','search')}${control('inbox','Notifications','bell',unreadCount?'unread':'')}
       <button class="account" data-cmd="profile" aria-label="Profile and settings">${avatar}${icon('down',16)}</button>
     </div></div>`;
   $('#dock').innerHTML=nav(true);
@@ -237,7 +237,8 @@ function overview(){
       <div class="date">${icon('calendar',17)} ${fullDate(today())}</div>
       <h1>Good ${greeting}, ${esc(firstName())}!<svg class="rays" viewBox="0 0 37 37" aria-hidden="true"><path d="m5 16 2-12m7 16 12-11m-7 20 13-2" fill="none" stroke="#f3ad34" stroke-width="4.5" stroke-linecap="round"/></svg></h1>
       ${courses.length||tasks.length?`<p>You have <b>${count} ${count===1?'task':'tasks'} due today</b> and <b>${upcoming().length} this week</b>.</p>`:`<p>Your account is ready. Connect your university portal to bring in your real subjects, assignments and attendance.</p>`}
-      <div class="hero-actions">${courses.length||tasks.length?`<button class="primary" data-cmd="plan">Today's plan ${icon('arrow',17)}</button>`:''}<button class="primary" data-go="portal">${icon('link',16)} Connect University Portal</button>${refresh()}</div>
+      <div class="hero-actions">${courses.length||tasks.length?`<button class="primary" data-cmd="plan">Today's plan ${icon('arrow',17)}</button>`:''}<button class="primary" data-go="portal">${icon('link',16)} Connect University Portal</button>
+        <button class="link" data-cmd="manual">${icon('plus',16)} Add manually</button>${refresh()}</div>
     </div></section>
     <div class="grid">
       ${priorityAlert()}
@@ -305,20 +306,24 @@ function attendancePage(){
     </div>`;
 }
 const events = [];
+const karachiClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Karachi',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const karachiStamp=date=>karachiClock.format(date).replace(' ','T');
+const calendarToday=()=>new Date(karachiStamp(new Date()).slice(0,10)+'T00:00:00');
+const calendarTime=date=>date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Karachi'});
 function agenda(day){
   const items = [...events,...tasks.map(t=>({name:t.title,date:t.due,detail:t.type+' · '+state(t),task:t}))];
-  return `<div class="agenda">${items.filter(e=>dateId(day)===dateId(e.date)).sort((a,b)=>a.date-b.date).map(e=>{
-    const element = e.task?'button':'div';
-    return `<${element} class="event" ${e.task?`data-cmd="task" data-id="${esc(e.task.id)}"`:''}>
-      <small>${time(e.date)}</small><span><strong>${esc(e.name)}</strong><small>${esc(e.detail)}</small></span>
-      ${e.task?icon('next',16):''}</${element}>`;
+  return `<div class="agenda">${items.filter(e=>dateId(day)===karachiStamp(e.date).slice(0,10)).sort((a,b)=>a.date-b.date).map(e=>{
+    return `<button class="event" data-cmd="${e.task?'task':'event'}" data-id="${esc(e.task?.id||e.id)}">
+      <small>${calendarTime(e.date)}</small><span><strong>${esc(e.name)}</strong><small>${esc(e.detail||'Personal event')}</small></span>
+      ${icon('next',16)}</button>`;
   }).join('')||empty('No plans for this day.')}</div>`;
 }
 function calendarPage(){
   const first = new Date(selected.getFullYear(),selected.getMonth(),1);
   const monday = daysAfter(first,-((first.getDay()+6)%7));
-  const dates = new Set([...events.map(e=>dateId(e.date)),...tasks.map(t=>dateId(t.due))]);
-  return `${pageTitle('Calendar','Your classes, deadlines and study plans.',`<button class="primary" data-cmd="event">${icon('plus',18)} Add event</button>`)}
+  const dates = new Set([...events.map(e=>e.date),...tasks.map(t=>t.due)].map(d=>karachiStamp(d).slice(0,10)));
+  const today=calendarToday;
+  return `${pageTitle('Calendar','Deadlines and study plans · Asia/Karachi',`<button class="primary" data-cmd="event">${icon('plus',18)} Add event</button>`)}
     <div class="two-cols"><section class="card">
       <div class="section-head"><h2>${fmt(first,{month:'long',year:'numeric'})}</h2>
       <div class="buttons">${control('prev','Previous month','prev')}<button class="link" data-cmd="today">Today</button>${control('next','Next month','next')}</div></div>
@@ -327,7 +332,7 @@ function calendarPage(){
         const d=daysAfter(monday,i), id=dateId(d);
         return `<button class="${d.getMonth()!==first.getMonth()?'outside':''} ${id===dateId(today())?'today':''}" data-cmd="day" data-id="${id}" aria-label="${fullDate(d)}${dates.has(id)?', has events':''}" aria-pressed="${id===dateId(selected)}">${d.getDate()}${dates.has(id)?'<i></i>':''}</button>`;
       }).join('')}</div>
-    </section><section class="card"><h2>${relative(selected)==='Today'?'Today’s plan':'Agenda · '+shortDate(selected)}</h2><p>${fullDate(selected)}</p>${agenda(selected)}</section></div>`;
+    </section><section class="card"><h2>${dateId(selected)===dateId(today())?'Today’s plan':'Agenda · '+shortDate(selected)}</h2><p>${fullDate(selected)}</p>${agenda(selected)}</section></div>`;
 }
 const toggles = [
   ['day','1 day before','See deadlines in the next 24 hours.'],
@@ -401,6 +406,7 @@ function adminAccountsList(){
           <small>${esc(u.email)} · ${esc(u.role)} · ${u.data.subjects} subjects · ${u.data.work_items} tasks</small></span>
           <span style="flex:none;white-space:nowrap" class="tag ${u.status==='active'?'safe':'short'}">${u.status==='active'?'Active':'Disabled'}</span>
           <button class="link" data-cmd="admin-reset" data-id="${esc(u.id)}">Reset university</button>
+          <button class="link" data-cmd="admin-view" data-id="${esc(u.id)}">View data</button>
           ${u.id===currentUser?.id?'':`<button class="link" data-cmd="${u.status==='active'?'admin-disable':'admin-enable'}" data-id="${esc(u.id)}">${u.status==='active'?'Disable':'Enable'}</button>`}
         </div>`).join('');
 }
@@ -465,19 +471,22 @@ function portalPage(){
       ${portalProgressHtml()}
       <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy?'Reading your portal…':'Connect & preview'} ${icon('arrow',17)}</button>
     </form>
-    <button class="link wide" data-go="overview" type="button">Skip for now — open empty dashboard ${icon('arrow',16)}</button>
+    ${!portalError?'<button class="link wide" data-cmd="manual">Add manually</button>':''}
+    <button class="link wide" data-go="overview" type="button">${courses.length?'Back to dashboard':'Skip for now — open empty dashboard'} ${icon('arrow',16)}</button>
     <small class="hint">Your portal password is never saved — it is used for this one login only. If your portal shows a CAPTCHA or OTP, UniTrack stops and you can import manually instead.</small>
   </section>`;
   if(!r) return `<section class="portal-hero"><h1>University portal</h1>
     <p>One login, and your LMS assignments plus ERP attendance land here — reviewed by you before anything is saved.</p></section>${form}`;
-  const subjName = id => (r.subjects.find(s=>s.external_id===id)||{}).name || id;
+  const names=new Map(r.subjects.map(s=>[s.external_id,s.name]));
+  const subjName=id=>names.get(id)||id;
   return `<section class="portal-hero"><h1>Review before import</h1>
-    <p>Check these numbers against your portal. Nothing is saved until you confirm.</p>
+    <p>Check these numbers against your ${r.manual?'file':'portal'}. Nothing is saved until you confirm.</p>
     <div class="badge-line">
+      ${r.manual?'<span class="tag pending">Manual import · Asia/Karachi</span>':`
       <span class="tag safe">Adapter v${esc(r.adapter_version)}</span>
       ${r.regenerated?'<span class="tag warning">Design change detected — adapter regenerated</span>':''}
       ${r.reused_existing?'<span class="tag safe">Existing adapter reused</span>':''}
-      <span class="tag pending">${esc((r.pages_crawled||[]).length)} pages read</span>
+      <span class="tag pending">${esc((r.pages_crawled||[]).length)} pages read</span>`}
     </div></section>
   <div class="stat-tiles">
     <div class="stat-tile"><strong>${r.counts.subjects}</strong><small>Subjects</small></div>
@@ -485,6 +494,9 @@ function portalPage(){
     <div class="stat-tile"><strong>${r.counts.attendance}</strong><small>Attendance rows</small></div>
   </div>
   ${(r.warnings||[]).map(w=>`<p class="demo-note">${icon('alert',16)} ${esc(w)}</p>`).join('')}
+  <section class="card review-subjects"><h2>Subjects found</h2>
+    ${r.subjects.map(s=>`<div class="menu-item">${icon('layers')}<span><strong>${esc(s.name)}</strong>
+      <small>${esc([s.code||s.external_id,s.teacher].filter(Boolean).join(' · '))}</small></span></div>`).join('')}</section>
   <div class="two-cols">
     <section class="card"><h2>Tasks found</h2><div class="review-list">
       ${r.work_items.map(i=>`<div class="menu-item">${icon('tasks')}<span><strong>${esc(i.title)}</strong>
@@ -496,7 +508,7 @@ function portalPage(){
         <small>${a.present_classes} present · ${a.absent_classes} absent · ${a.total_classes} total</small></span>
         <span class="tag ${pct>=limit?'safe':'short'}">${pct}%</span></div>`;}).join('')||empty('No attendance found.')}
     </div>
-    <label class="ack"><input type="checkbox" id="portal-ack"><span>I checked these subjects, tasks and attendance against my portal.</span></label>
+    <label class="ack"><input type="checkbox" id="portal-ack"><span>I checked these subjects, tasks and attendance against my ${r.manual?'file':'portal'}.</span></label>
     <div class="review-actions">
       ${portalErrorHtml()}
       <button class="primary wide" data-cmd="portal-confirm" ${portalBusy?'disabled':''}>${icon('check',17)} ${portalBusy?'Importing…':'Confirm import'}</button>
@@ -506,6 +518,94 @@ function portalPage(){
 }
 
 const sheet=$('#sheet');
+sheet.addEventListener('close',()=>{ if(!sheet.open) sheet.replaceChildren(); });
+const manualCourses=()=>courses.filter(c=>c.source==='manual');
+const formAlert='<p role="alert" class="short" hidden></p>';
+const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
+function showFieldError(form,error){
+  const alert=form.querySelector('[role=alert]');
+  alert.hidden=false;
+  alert.textContent=error.message;
+  form.elements.namedItem(error.field)?.focus();
+}
+function manualMenu(){
+  const haveCourses=manualCourses().length;
+  modal('Add manually',`<p>${haveCourses?'Choose a manual subject for tasks and attendance.':'Start with a subject, then add its tasks and attendance.'} Portal imports stay separate.</p>
+    ${menuItem('entry','subject','layers','Add subject','Name, course code and teacher')}
+    ${haveCourses?menuItem('entry','task','tasks','Add assignment or quiz','Deadline in Asia/Karachi')+
+      menuItem('entry','attendance','attendance','Update attendance','Classes held and attended'):''}
+    ${menuItem('upload','','plus','Import CSV or JSON','Review every row before saving')}`);
+}
+function uploadForm(){
+  modal('Import CSV or JSON',`<form id="upload">
+    <p>Include a subject row for each course. Use the same external IDs to update earlier imports. Give deadlines a time zone, for example +05:00 for Karachi.</p>
+    <button type="button" data-cmd="template" class="link wide">Download CSV template ${icon('arrow',16)}</button>
+    <label>File (1 MB or 5,000 rows maximum)<input name="file" type="file" accept=".csv,.json" required></label>
+    ${formAlert}<button class="primary wide" type="submit">Review file</button>
+    <button type="button" class="link wide" data-cmd="manual">Back</button></form>`);
+}
+async function previewFile(form){
+  const file=form.elements.file.files[0];
+  const format=file.name.split('.').pop().toLowerCase();
+  try{
+    if(file.size>1000000) throw new Error('Choose a file of 1 MB or less.');
+    const content=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    const {review}=await post('/manual/import',{format,content});
+    portalReview=review;portalError='';portalErrorCode='';
+    navigate('portal');
+  }catch(error){ showFieldError(form,error); }
+}
+function entryForm(kind){
+  const select=`<label>Subject<select name="subject_id" required>${manualCourses().map(c=>
+    `<option value="${esc(c.id)}">${esc(c.name)} ${esc(c.code)}</option>`).join('')}</select></label>`;
+  const [title,fields]={
+    subject:['Add subject',`<label>Subject name<input name="name" maxlength="150" required></label>
+      <label>Code (optional)<input name="code" maxlength="40"></label>
+      <label>Teacher (optional)<input name="teacher" maxlength="100"></label>`],
+    task:['Add assignment or quiz',select+`<label>Title<input name="title" maxlength="200" required></label>
+      <label>Type<select name="kind"><option value="assignment">Assignment</option><option value="quiz">Quiz</option></select></label>
+      <label>Deadline (Asia/Karachi)<input name="deadline" type="datetime-local" required></label>`],
+    attendance:['Update attendance',select+`<div class="pair">
+      <label>Total classes<input name="total_classes" type="number" min="0" max="9999" required></label>
+      <label>Present<input name="present_classes" type="number" min="0" max="9999" required></label></div>
+      <p>Enter the running totals for this subject.</p>`]
+  }[kind];
+  modal(title,`<form id="entry" data-kind="${kind}">${fields}${formAlert}
+    <button class="primary wide" type="submit">Save</button>
+    <button type="button" class="link wide" data-cmd="manual">Back</button></form>`);
+  if(kind==='attendance'){
+    const form=$('#entry');
+    const populate=()=>{
+      const c=courses.find(c=>c.id===form.elements.subject_id.value);
+      form.elements.total_classes.value=c.total;
+      form.elements.present_classes.value=c.present;
+    };
+    form.elements.subject_id.onchange=populate;
+    populate();
+  }
+}
+async function saveEntry(form,data){
+  const kind=form.dataset.kind;
+  const route={subject:'/subjects',task:'/work-items',attendance:'/attendance'}[kind];
+  if(kind==='attendance'){
+    data.total_classes=Number(data.total_classes);
+    data.present_classes=Number(data.present_classes);
+  }
+  if(kind==='task') data.deadline+='+05:00';
+  if(data.allow_duplicate) data.allow_duplicate=true;
+  try{
+    await post(route,data);
+    await loadFromBackend();
+    navigate('overview');
+    if(kind==='subject') manualMenu();
+    else notify('Saved to your dashboard.');
+  }catch(error){
+    if(error.field==='duplicate'&&!form.elements.allow_duplicate)
+      form.querySelector('[role=alert]').insertAdjacentHTML('afterend',
+        '<label class="ack"><input type="checkbox" name="allow_duplicate" required> Save a separate subject anyway</label>');
+    showFieldError(form,error);
+  }
+}
 function modal(title,content){
   sheet.innerHTML=`<div class="section-head"><h2 id="sheet-title">${esc(title)}</h2>${control('close','Close','close')}</div>${content}`;
   if(!sheet.open) sheet.showModal();
@@ -521,21 +621,32 @@ function taskDetails(t){
     ${status==='Missed'?'':`<button class="primary wide" data-cmd="submit-task" data-id="${esc(t.id)}">${icon(t.done?'refresh':'check',18)} ${t.done?'Undo submission':'Mark as submitted'}</button>`}
     <small class="hint">Saved in UniTrack only. This does not send work to your LMS.</small>`);
 }
-function notifications(){
-  const list = [];
-  const freshQuiz = pending().filter(t=>t.type==='Quiz').sort((a,b)=>b.due-a.due)[0];
-  if(prefs.newTask&&freshQuiz) list.push([freshQuiz.title,`New quiz · ${freshQuiz.course.name}`,'task',freshQuiz.id,'tasks']);
-  for(const t of pending()){
-    const hrs=(t.due-Date.now())/3600000;
-    if((prefs.hours&&hrs<=3)||(prefs.day&&hrs<=24))list.push([t.title,`${t.type} · ${left(t.due)}`,'task',t.id,'clock']);
-  }
-  if(prefs.warning) courses.forEach((c,id)=>{
-    if(standing(c).status!=='Safe')list.push([c.name,`${percentage(c)}% · ${standing(c).advice}`,'course',id,'alert']);
-  });
-  modal('Notifications',`${list.map(([name,about,cmd,id,symbol])=>menuItem(cmd,id,symbol,name,about)).join('')||empty('No new reminders.')}
-    <button data-go="settings" class="link wide">Reminder settings ${icon('arrow',16)}</button>`);
-  read=true;
-  $('.unread')?.classList.remove('unread');
+async function refreshUnread(){
+  const owner=currentUser;
+  if(!owner||owner.must_change_password) return;
+  try{
+    const data=await api('/notifications/due');
+    if(owner===currentUser){ unreadCount=data.unread_count; header(); }
+  }catch{}
+}
+async function notifications(){
+  const owner=currentUser;
+  try{
+    const {notifications:list,unread_count}=await api('/notifications/due');
+    if(owner!==currentUser) return;
+    const symbols={deadline_reminder:'clock',deadline_missed:'alert',new_item:'tasks',attendance_warning:'attendance'};
+    modal('Notifications',`<div id="inbox-list">${list.map(n=>{
+      const index=courses.findIndex(c=>c.id===n.subject_id);
+      const target=n.work_item_id?['task',n.work_item_id]:index<0?['page','attendance']:['course',index];
+      return menuItem(...target,symbols[n.kind],n.title,n.body);
+    }).join('')||empty('No new reminders.')}</div>
+      ${unread_count>list.length?'<button class="link wide" data-cmd="inbox">Show more</button>':''}
+      <button data-go="settings" class="link wide">Reminder settings ${icon('arrow',16)}</button>`);
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    if(!sheet.open||!$('#inbox-list')||document.hidden||owner!==currentUser) return;
+    const result=list.length?await post('/notifications/mark-sent',{keys:list.map(n=>n.dedupe_key)}):{unread_count:0};
+    if(owner===currentUser){ unreadCount=result.unread_count; header(); }
+  }catch(error){ notify(error.message); }
 }
 function menuItem(cmd,id,symbol,title,detail=''){
   return `<button class="menu-item" data-cmd="${cmd}" data-id="${esc(id)}">${icon(symbol)}<span><strong>${esc(title)}</strong>${detail?`<small>${esc(detail)}</small>`:''}</span>${icon('next',16)}</button>`;
@@ -588,7 +699,7 @@ function navigate(page){
   $('#toast').classList.remove('show');
   if(page==='login') { finish=0; seconds=duration*60; }
   if(page==='admin') loadAdmin();
-  if(page==='calendar') selected=today();
+  if(page==='calendar') selected=calendarToday();
   filter='All';
   group='Pending';
   view=page;
@@ -612,6 +723,7 @@ function tick(){
   }
   if(now.getMinutes()!==previousMinute){
     previousMinute=now.getMinutes();
+    if(!document.hidden) refreshUnread();
     const hands=document.querySelectorAll('.clock-hand');
     hands[0]?.setAttribute('transform',`rotate(${now.getHours()*30+now.getMinutes()/2} 0 117)`);
     hands[1]?.setAttribute('transform',`rotate(${now.getMinutes()*6} 0 117)`);
@@ -636,6 +748,18 @@ function tick(){
   if(expired) render();
 }
 const commands = {
+  manual:manualMenu,
+  entry:entryForm,
+  upload:uploadForm,
+  async template(){
+    try{
+      const {csv}=await api('/manual/template');
+      const a=document.createElement('a');
+      a.download='unitrack-template.csv';
+      a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+      a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+    }catch(error){ showFieldError($('#upload'),error); }
+  },
   'change-university'(){
     modal('Change university?',`<p>Unlink ${esc(enrollment.university)} so you can enter the correct university. No portal data has been imported. Your manual entries will stay.</p>
       <button class="primary wide" data-cmd="confirm-reset">Change university</button>
@@ -676,8 +800,8 @@ const commands = {
         {review_id:portalReview.review_id,acknowledge_extracted:true})});
       portalReview=null; portalError=''; portalErrorCode='';
       await loadFromBackend();
-      notify('Portal data imported.');
       navigate('overview');
+      notify('Reviewed data imported.');
     }catch(error){ portalError=error.message; portalErrorCode=error.code||''; }
     portalBusy=false; if(view==='portal') render();
   },
@@ -700,6 +824,7 @@ const commands = {
     Object.assign(adminSearch,{q:'',role:'',status:'',sort:'newest',offset:0,total:0});
     sessionStorage.removeItem('unitrack-token');
     courses=[]; tasks=[]; recomputeEnrolled(); portalReview=null;
+    unreadCount=0; events.length=0;
     enrollment={}; portalError=''; portalErrorCode='';
     portalForm={uni_name:'',uni_id:'',portal_url:'',username:''};
     navigate('login');
@@ -719,12 +844,28 @@ const commands = {
     await loadAdmin(true);
   },
   async 'admin-disable'(id){ await adminSetStatus(id,'disable'); },
+  async 'admin-view'(id){
+    const owner=currentUser;
+    try{
+      const data=await api(`/admin/users/${encodeURIComponent(id)}/data`);
+      if(currentUser!==owner||view!=='admin') return;
+      const names=new Map(data.subjects.map(s=>[s.id,s.name]));
+      const rows=(title,list)=>`<h3>${title} (${list.length})</h3>${list.map(([label,text])=>
+        `<div class="menu-item"><span><strong>${esc(label)}</strong><small>${esc(text)}</small></span></div>`).join('')||empty('No records.')}`;
+      modal('Student data · Read-only',`<p>${esc(data.user.display_name)} · ${esc(data.user.email)}</p>
+        <p>${data.counts.subjects} subjects · ${data.counts.work_items} tasks · ${data.counts.attendance} attendance records</p>
+        ${rows('Subjects',data.subjects.map(s=>[s.name,s.code||'']))}
+        ${rows('Tasks',data.work_items.map(t=>[t.title,`${names.get(t.subject_id)} · ${t.kind} · ${t.status} · ${karachiStamp(new Date(t.deadline_utc)).replace('T',' ')} Asia/Karachi`]))}
+        ${rows('Attendance',data.attendance.map(a=>[names.get(a.subject_id),`${a.present_classes} present out of ${a.total_classes}`]))}`);
+      await loadAdmin();
+    }catch(error){ notify(error.message); }
+  },
   async 'admin-enable'(id){ await adminSetStatus(id,'enable'); },
   page:navigate,
   close:()=>sheet.close(),
   plan(){
     const n=dueToday().length;
-    modal("Today’s plan",`<p>${fullDate(today())} · ${n} pending</p>${agenda(today())}
+    modal("Today’s plan",`<p>${fullDate(calendarToday())} · ${n} pending · Asia/Karachi</p>${agenda(calendarToday())}
       <button class="link wide" data-go="calendar">Open calendar ${icon('arrow',17)}</button>`);
   },
   inbox:notifications,
@@ -761,6 +902,7 @@ const commands = {
       await api(`/work-items/${encodeURIComponent(task.id)}/status`,{method:'POST',
         body:JSON.stringify({status:target?'submitted':'pending'})});
       notify(target?'Marked as submitted.':'Submission undone.');
+      refreshUnread();
     }catch{
       task.done=!target;
       render();
@@ -774,13 +916,25 @@ const commands = {
   },
   prev(){selected=new Date(selected.getFullYear(),selected.getMonth()-1,1);render();},
   next(){selected=new Date(selected.getFullYear(),selected.getMonth()+1,1);render();},
-  today(){selected=today();render();},
+  today(){selected=calendarToday();render();},
   day(id){selected=new Date(id+'T00:00:00');render();},
-  event(){
-    modal('New event',`<form id="new-event"><label>Event title<input name="title" required maxlength="70" pattern=".*[^ ].*" placeholder="Study session"></label>
-      <label>Date<input name="date" type="date" required value="${dateId(selected)}"></label>
-      <label>Time<input name="time" type="time" required value="15:00"></label>
-      <button class="primary wide">Add to calendar</button></form>`);
+  event(id){
+    const event=events.find(e=>e.id===id);
+    const [day,hour]=event?karachiStamp(event.date).split('T'):[dateId(selected),'15:00'];
+    modal(event?'Edit event':'New event',`<form id="new-event" data-id="${esc(id||'')}">
+      <label>Event title<input name="title" required maxlength="70" value="${esc(event?.name||'')}" placeholder="Study session"></label>
+      <label>Date<input name="date" type="date" required value="${day}"></label>
+      <label>Time (Asia/Karachi)<input name="time" type="time" required value="${hour}"></label>
+      <label>Details (optional)<input name="detail" maxlength="500" value="${esc(event?.detail||'')}"></label>
+      ${formAlert}<button type="submit" class="primary wide">${event?'Save changes':'Add to calendar'}</button>
+      ${event?`<button type="button" class="link wide short" data-cmd="delete-event" data-id="${esc(id)}">Delete event</button>`:''}</form>`);
+  },
+  async 'delete-event'(id){
+    if(!window.confirm('Delete this calendar event?')) return;
+    try{
+      await api('/events/'+encodeURIComponent(id),{method:'DELETE'});
+      await loadFromBackend();sheet.close();render();notify('Event deleted.');
+    }catch(error){ showFieldError($('#new-event'),error); }
   },
   timer(){
     if(finish){seconds=Math.max(1,Math.ceil((finish-Date.now())/1000));finish=0;}
@@ -844,7 +998,6 @@ document.addEventListener('change',e=>{
   if(!key)return;
   prefs[key]=e.target.checked;
   document.body.classList.toggle('still',!prefs.motion);
-  if(key!=='motion') read=false;
   header();
   if(key!=='motion'&&dataSource==='backend'){
     const offsets=[...(prefs.day?[86400]:[]),...(prefs.hours?[10800]:[])];
@@ -852,6 +1005,7 @@ document.addEventListener('change',e=>{
       reminder_offsets_seconds:offsets,
       attendance_warnings_enabled:prefs.warning,
       new_item_alerts_enabled:prefs.newTask})})
+      .then(refreshUnread)
       .catch(()=>notify('Could not save reminder settings to the backend.'));
   }
 });
@@ -861,24 +1015,26 @@ document.addEventListener('submit',e=>{
   if(e.target.id==='limit-form'){
     const previous=limit;
     limit=clampLimit(e.target.querySelector('input').valueAsNumber);
-    read=false;
     header();
     if(dataSource!=='backend'){
       notify('Backend unreachable — limit not saved.'); limit=previous; render();
     }else{
       api('/settings',{method:'POST',body:JSON.stringify({attendance_threshold:limit/100})})
-        .then(()=>notify('Attendance limit set to '+limit+'%.'))
+        .then(()=>{ refreshUnread(); notify('Attendance limit set to '+limit+'%.'); })
         .catch(()=>{limit=previous;header();render();
           notify('Could not save the limit to the backend — kept '+previous+'%.');});
     }
   }
   if(e.target.id==='new-event'){
-    const date=new Date(data.get('date')+'T'+data.get('time'));
-    selected=daysAfter(date,0);
-    events.push({name:data.get('title').trim(),date,detail:'Personal event'});
-    sheet.close();
-    render();
-    notify('Event added to this session.');
+    const form=e.target,id=form.dataset.id,button=form.querySelector('[type=submit]');
+    const starts_at=data.get('date')+'T'+data.get('time')+'+05:00';
+    button.disabled=true;
+    api(id?'/events/'+encodeURIComponent(id):'/events',{method:id?'PUT':'POST',
+      body:JSON.stringify({title:data.get('title'),detail:data.get('detail'),starts_at})})
+      .then(async()=>{
+        selected=new Date(data.get('date')+'T00:00:00');
+        await loadFromBackend(); sheet.close(); render(); notify('Calendar saved.');
+      }).catch(error=>showFieldError(form,error)).finally(()=>{button.disabled=false;});
   }
   if(e.target.id==='focus-form'){
     duration=Number(data.get('duration'));
@@ -904,7 +1060,7 @@ async function api(path,options={}){
         view='signup';
       }
       const err=new Error(payload.error||('HTTP '+response.status));
-      err.code=payload.code||''; err.status=response.status; throw err;
+      err.code=payload.code||''; err.field=payload.field; err.status=response.status; throw err;
     }
     return payload;
   }finally{ clearTimeout(timer); }
@@ -927,13 +1083,19 @@ function courseStyle(name){
 async function loadFromBackend(){
   if(!authToken||!currentUser||currentUser.must_change_password) return false;
   try{
-    const [subjectsData,attendanceData,assignmentsData,settings,link]=await Promise.all([
-      api('/subjects'),api('/attendance'),api('/assignments'),api('/settings'),api('/portal/enrollment')]);
+    const owner=currentUser;
+    const [subjectsData,attendanceData,assignmentsData,settings,link,inbox,calendar]=await Promise.all([
+      api('/subjects'),api('/attendance'),api('/assignments'),api('/settings'),
+      api('/portal/enrollment'),api('/notifications/due'),api('/events')]);
+    if(owner!==currentUser) return false;
+    unreadCount=inbox.unread_count;
+    events.splice(0,events.length,...calendar.events.map(e=>({
+      id:e.id,name:e.title,date:new Date(e.starts_at),detail:e.detail})));
     enrollment=link;
     const attendanceBySubject=new Map(attendanceData.subjects.map(row=>[row.subject_id,row]));
     const mappedCourses=subjectsData.subjects.map(subject=>{
       const row=attendanceBySubject.get(subject.id);
-      return {id:subject.id,name:subject.name,code:subject.code||'',
+      return {id:subject.id,name:subject.name,code:subject.code||'',source:subject.source,
         ...courseStyle(subject.name),
         present:row?row.present_classes:0,total:row?row.total_classes:0};
     });
@@ -1015,6 +1177,16 @@ async function afterAuth(payload,isSignup=false){
   render();
 }
 document.addEventListener('submit',async e=>{
+  if(['entry','upload'].includes(e.target.id)){
+    const form=e.target,button=form.querySelector('[type=submit]');
+    button.disabled=true;
+    try{
+      if(form.id==='entry') await saveEntry(form,Object.fromEntries(new FormData(form)));
+      else await previewFile(form);
+    }
+    finally{ button.disabled=false; }
+    return;
+  }
   if(e.target.id==='portal-form'){
     e.preventDefault();
     const data=Object.fromEntries(new FormData(e.target).entries());
@@ -1026,8 +1198,12 @@ document.addEventListener('submit',async e=>{
     const stepTimer=setInterval(()=>{ if(portalStep<2){portalStep++; if(view==='portal'&&!portalReview) render();} },6000);
     try{
       const payload=await api('/portal/scrape',{method:'POST',timeout:120000,body:JSON.stringify(data)});
-      portalStep=2; portalReview=payload.review;
-      notify('Portal read — review the numbers before importing.');
+      if(payload.route==='manual'){
+        portalError=payload.message; portalErrorCode=payload.code;
+      }else{
+        portalStep=2; portalReview=payload.review;
+        window.scrollTo(0,0);
+      }
     }catch(error){
       portalError=error.name==='AbortError'?'The portal took too long to answer. Nothing was imported — try again.':error.message;
       portalErrorCode=error.code||'';

@@ -1,29 +1,25 @@
-# UniTrack auth / admin / security — attacker-fixer report
+# UniTrack security and verification
 
-Build: user portal + database pipeline + email login/signup/logout +
-token system + admin portal + live motion. Design unchanged:
-`frontend/style.css`, `frontend/art.js`, `frontend/index.html` are
-byte-identical to before (sha256 verified); new pages reuse the existing
-classes, and motion is injected from `app.js` inside the existing style
-(page/card enter transitions, button hover/press, loading spinner on
-auth submit, input focus ring) with `prefers-reduced-motion` and the
-app's own Motion toggle both disabling it (verified in a real browser:
-animation present normally, `animation: none` under reduced motion).
+UniTrack is a local student project. Browser and backend tests use
+synthetic accounts and fake university data. No real university import
+has been verified.
 
 ## Database pipeline
 
 frontend → HTTP API → services (`UniTrackService`, `AuthService`) →
 repositories (`repositories.py` — the only account/session SQL) →
-`Storage` (SQLite, schema v3). Student tables carry `user_id` with
+`Storage` (SQLite, schema v4). Student tables carry `user_id` with
 composite primary keys `(user_id, id)`; every query is scoped to the
 session token's user. Changing the frontend or the service layer does
 not touch the pipeline. Old v2 databases migrate in place (rows land
-under the legacy `local` owner; verified).
+under the legacy `local` owner). The v3 migration adds calendar events
+and pending new-item alerts. A test reopens a v3 fixture twice and checks
+the retained subject, sent notification and foreign keys.
 
 ## Accounts and tokens
 
 - Signup/login/logout/change-password; generic login errors; unknown
-  emails run a dummy password verify (no account-existence timing leak).
+  emails run a dummy password verification.
 - Passwords: PBKDF2-HMAC-SHA256, 600k iterations, per-user salt; only
   hashes stored. Session tokens: random opaque, only SHA-256 hash
   stored, 30-day expiry, fresh token per login, logout/disable/password
@@ -41,10 +37,16 @@ read-only view of one user's subjects/tasks/attendance, disable/enable
 disable themselves or the last active admin. Admin actions and logins
 are audit-logged with secrets redacted.
 
+**View data** loads the selected student's academic records on demand.
+It has no edit controls. Resetting a university after a confirmed portal
+import requires an admin and explicit confirmation. The previous portal
+records remain in `portal_archives` in the same database. There is no
+restore screen. Keep the database and backups private.
+
 ## Attacker round — proven, then fixed
 
 1. **Parallel-call SQLite race (found by screenshot run):** the frontend
-   fires 4 API calls at once; the shared connection threw
+   fires several API calls at once. The shared connection threw
    `InterfaceError` under threads and the dashboard silently fell back
    to demo data. Fix: single-threaded HTTP server (requests queue) +
    locked repository reads + parallel-call regression test.
@@ -61,15 +63,29 @@ are audit-logged with secrets redacted.
 6. **Disabled account:** login 403, live sessions revoked immediately.
    Tested.
 7. **Headers/body:** CSP, nosniff, frame-deny, no-store on API JSON,
-   64 KB body cap, JSON content-type enforced. Tested (headers).
+   64 KiB JSON request limit. The authenticated file-review endpoint
+   allows JSON escaping overhead and checks the decoded file separately
+   against 1,000,000 bytes and 5,000 rows.
 
-## Numbers
+## Review and isolation checks
 
-- Tests: **111/111 pass** (88 before + 15 auth/admin/security + 8 admin search,
-  including the parallel-call regression). `node --check frontend/app.js` OK.
-- Screenshots: `preview/04-login.png`, `05-dashboard-logged-in.png`
-  (Backend label, seeded portal), `06-admin-portal.png` (accounts,
-  disable button, audit log).
+The Round 2 run on Windows passed 178 tests, including 10 additional
+local browser-sync tests outside the repository. The six JavaScript
+calculator cases passed. At 390 × 844 in Chrome the fake portal returned
+three subjects, four tasks and three attendance rows. A second test
+account reused v1, and a changed layout required a new review for v2.
+
+- Temporary enrollment records are bound to one student, university,
+  review and adapter version. Confirmation, adapter activation, enrollment
+  and import share a transaction. A failure injected after the import
+  rolls all of them back. Failed logins, discarded reviews and expired
+  reviews leave no new permanent enrollment.
+- File previews stay in memory and use the same confirmation and rejection
+  endpoints. Requests cannot set the owning user or impersonate a portal
+  source. Manual entries use server-generated IDs.
+- Notification reads have no side effects. The server only acknowledges
+  keys due for the signed-in user. The calendar enforces ownership on
+  reads, updates and deletion.
 
 ## Honest limits
 
@@ -79,8 +95,8 @@ are audit-logged with secrets redacted.
 - Token lives in `sessionStorage` (cleared when the tab closes); XSS
   would still be able to read it while the tab is open — mitigated by
   escaping + CSP, not eliminated.
-- University portal credentials remain out of scope by design (never
-  stored; CAPTCHA/OTP never bypassed).
+- Plain HTTP on a home network exposes credentials to network observers.
+  Use loopback for sensitive testing. Push notifications are unavailable.
 
 ## Portal scraper flow (added after the auth/admin build)
 
@@ -117,15 +133,10 @@ review — nothing imports until the student confirms the extracted numbers.
   review/confirmation; if assignments/attendance become unrecognisable
   it is a layout-mismatch error importing nothing, old dashboard kept.
   Ambiguous dd/mm vs mm/dd deadlines fail the validation gate.
-- **Numbers:** 133/133 tests pass (111 before + 22 portal-scraper tests
-  against an injected fake portal and the real urllib transport on a
-  localhost fake portal). Static scan
-  (`scan_scraper.py`) passes clean on the new/changed scraper files;
-  scanning the whole repo still flags the two pre-existing documented
-  local demo-account passwords in `auth.py` and one sandbox-attack test
-  string — both predate this work, demo accounts must still be
-  changed/removed before any real deployment, and HTTPS must be in front
-  before portal passwords ever travel to a hosted server.
+- Tests exercise an injected fake portal and a loopback fixture through
+  the real urllib transport. The first successful confirmation pins
+  the origin for that university. An origin check cannot prove that the
+  first person supplying an address chose the correct university.
 - **Honest limits:** no real university portal connected or verified yet
   (policy/API check still needed first); multi-step login, JS-rendered
   portals and separate SSO domains stop cleanly instead of importing.

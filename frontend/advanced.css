@@ -86,6 +86,9 @@ dialog[open]{animation:ut-sheet .3s var(--ease) both}
 .stat-tile:nth-child(2){animation-delay:.07s}.stat-tile:nth-child(3){animation-delay:.14s}
 .stat-tile strong{display:block;font-size:30px;letter-spacing:-.04em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 .review-list{display:grid;gap:0}
+.review-subjects{margin-bottom:var(--gap)}
+dialog form label,dialog form input,dialog form select{min-width:0;max-width:100%}
+dialog form [role=alert]{overflow-wrap:anywhere}
 .review-actions{display:grid;gap:10px;margin-top:18px}
 .ack{display:flex!important;gap:10px;align-items:flex-start;background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:14px;cursor:pointer}
 .ack input{width:20px;height:20px;accent-color:var(--green);flex:none;margin-top:1px}

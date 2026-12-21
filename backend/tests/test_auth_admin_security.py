@@ -235,13 +235,14 @@ class HttpSecurityTests(unittest.TestCase):
         token = payload["token"]
         status, _, _ = self.call(
             "POST", "/subjects",
-            {"id": "x'; DROP TABLE users;--",
+            {"code": "x'; DROP TABLE users;--",
              "name": "<img src=x onerror=alert(1)>"}, token=token)
         self.assertEqual(status, 201)
         status, subjects, _ = self.call("GET", "/subjects", token=token)
         self.assertEqual(status, 200)
         self.assertEqual(subjects["subjects"][0]["name"],
                          "<img src=x onerror=alert(1)>")  # stored as data;
+        self.assertEqual(subjects["subjects"][0]["code"], "x'; DROP TABLE users;--")
         # frontend esc() renders it as text (checked in app.js source).
         app_js = (FRONTEND / "app.js").read_text()
         self.assertIn("esc(u.display_name)", app_js)

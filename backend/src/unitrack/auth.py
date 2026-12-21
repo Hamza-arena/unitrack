@@ -337,6 +337,7 @@ class AuthService:
             "subjects": [{"id": s.id, "name": s.name, "code": s.code}
                          for s in subjects],
             "work_items": [{"id": i.id, "title": i.title,
+                            "subject_id": i.subject_id,
                             "kind": i.kind.value,  # type: ignore[union-attr]
                             "status": i.status.value,  # type: ignore[union-attr]
                             "deadline_utc": i.deadline.isoformat()}  # type: ignore[union-attr]

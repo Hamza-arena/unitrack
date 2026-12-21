@@ -27,7 +27,7 @@ setting, not a verified university rule.
 
 ## Run
 
-Python 3.10+ only, no dependencies to install:
+Use Python 3.10+ with IANA time zone data available to `zoneinfo`.
 
 ```bash
 python3 run.py            # http://127.0.0.1:8765
@@ -59,6 +59,32 @@ The university link becomes permanent when you confirm a portal review.
 Before the first import, **Change university** clears a mistaken link.
 Afterwards an administrator can reset it and archive the old portal records.
 Both actions are audited. Pending reviews expire after 30 minutes.
+
+## Manual work and reminders
+
+Choose **Add manually** on the dashboard or portal screen. Add a subject,
+then enter an assignment, quiz or attendance totals. These records stay
+separate from portal records. For a file, choose **Import CSV or JSON**
+and download the CSV template. Use UTF-8 and include each referenced
+subject. The limits are 1,000,000 bytes and 5,000 rows. Reuse external
+IDs for updates. Identical rows merge and conflicting rows are refused.
+Review the full list and confirm only if it matches your file.
+
+JSON accepts `subjects`, `work_items` and `attendance` lists. A small example
+for a test account follows.
+
+```json
+{
+  "subjects": [{"external_id":"CS1","name":"Programming"}],
+  "work_items": [{"external_id":"q1","subject_external_id":"CS1","title":"Quiz","kind":"quiz","deadline":"2027-01-14T11:00:00+05:00"}],
+  "attendance": [{"subject_external_id":"CS1","present_classes":18,"total_classes":20}]
+}
+```
+
+The bell shows unread alerts while the app is open. After both reminder
+windows pass, the inbox displays the more recent one. Alerts disappear
+after display. Personal events sync across logins to the same server.
+Select an event to edit or delete it. Calendar times use Asia/Karachi.
 
 > **Local/LAN only for now:** accounts and tokens are real, but do not
 > expose this server publicly over plain HTTP — put HTTPS in front first,
@@ -102,11 +128,18 @@ font (with its licence file).
 | POST | `/seed/demo`, `/sync/sample` | local demo mode only |
 | GET | `/portal/enrollment` | linked university and confirmed import status |
 | POST | `/portal/change-university`, `/admin/users/{id}/reset-university` | unlink with `{"confirm":true}` |
-| GET | `/notifications/due` | due reminder notifications |
-| POST | `/sync/sample` | import the built-in sample adapter snapshot |
+| GET | `/manual/template` | CSV template in the `csv` field |
+| POST | `/manual/import` | `{"format":"csv","content":"..."}` or JSON text, returns a review |
+| GET | `/notifications/due` | unread alerts and count, no side effects |
+| POST | `/notifications/mark-sent` | `{"keys":[...]}` for displayed alerts |
+| GET/POST | `/events` | list or add personal events with title, starts_at and optional detail |
+| PUT/DELETE | `/events/{id}` | replace or remove your event |
 | POST | `/portal/scrape` | `{uni_id, portal_url, username, password}` → review of extracted subjects/tasks/attendance; imports nothing. Password used for that one login only, never stored/logged |
 | POST | `/portal/scrape/confirm` | `{review_id, acknowledge_extracted: true}` → import the reviewed snapshot |
 | POST | `/portal/scrape/reject` | `{review_id}` → discard the review, import nothing |
+
+A CAPTCHA or OTP stop returns `route: "manual"` and an explanation
+without a review. File reviews use the same confirm and reject paths.
 
 Any other GET path is served as a static file from `frontend/`.
 
@@ -116,6 +149,7 @@ Any other GET path is served as a static file from `frontend/`.
 cd backend
 PYTHONPATH=src python3 -m unittest discover -s tests
 node --check ../frontend/app.js
+node tests/attendance.cjs
 ```
 
 ## How the pieces fit

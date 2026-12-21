@@ -1,7 +1,7 @@
 /* UniTrack service worker: offline shell only.
    API/auth responses are NEVER cached — student data must always come
    fresh from the backend, and tokens must never sit in a cache. */
-const CACHE = 'unitrack-shell-v2';
+const CACHE = 'unitrack-shell-v3';
 const SHELL = [
   '/',
   '/index.html',
@@ -21,7 +21,7 @@ const SHELL = [
 const API_PREFIXES = [
   '/auth/', '/admin/', '/dashboard', '/assignments', '/attendance',
   '/subjects', '/settings', '/work-items', '/notifications', '/sync',
-  '/seed', '/portal/', '/health',
+  '/seed', '/portal/', '/health', '/manual/', '/events',
 ];
 
 self.addEventListener('install', (event) => {

@@ -73,6 +73,7 @@ from .generation import (
     validate_config_against_sample,
 )
 from .models import ValidationError
+from .manual_import import parse_upload
 from .parser_config import ParserConfig, run_parser_config, table_roles
 from .portal_parsers import AdapterLayoutError
 from .registry import AdapterRegistry, normalise_uni_id
@@ -596,6 +597,7 @@ class ScrapeReview:
     user_id: str = ""
     expires_at: Optional[datetime] = None
     portal_origin: str = ""
+    manual: bool = False
 
     @property
     def counts(self) -> dict[str, int]:
@@ -609,6 +611,7 @@ class ScrapeReview:
         """JSON-safe preview for the review screen.  No credentials, ever."""
         return {
             "review_id": self.review_id,
+            "manual": self.manual,
             "uni_id": self.uni_id,
             "adapter_version": self.adapter_version,
             "reused_existing": self.reused_existing,
@@ -778,6 +781,21 @@ class PortalScraperFlow:
              **review.counts})
         return review
 
+    def start_manual_review(self, student: str, data: dict) -> ScrapeReview:
+        snapshot = parse_upload(data)
+        if not snapshot.subjects:
+            raise ValidationError("Include subject rows for the tasks and attendance in your file.")
+        now = self.clock()
+        snapshot.fetched_at = now
+        review = ScrapeReview(
+            review_id=_secrets.token_hex(16), student_id=student, user_id=student,
+            uni_id="", adapter_version=0, reused_existing=False, regenerated=False,
+            landing_path="", pages_crawled=[], snapshot=snapshot, validation=None,
+            warnings=[], created_at=now, expires_at=now+self.review_ttl, manual=True)
+        self._discard_student_reviews(student)
+        self._reviews[review.review_id] = review
+        return review
+
     def confirm_review(self, review_id: str, *, student_id: str,
                        acknowledge_extracted: bool = False) -> ImportResult:
         """Student checked the numbers -> activate adapter (if new) + import."""
@@ -798,6 +816,13 @@ class PortalScraperFlow:
         student_id = review.student_id
         db = self.service.storage
         review.snapshot.validate()
+        if review.manual:
+            if review.snapshot.source != "manual":
+                raise ReviewError("Invalid manual review.")
+            result = self.service.import_snapshot(review.snapshot, now=self.clock(),
+                                                  user_id=student_id)
+            db.audit(self.clock(), student_id, "manual_import_confirmed", review.counts)
+            return result
         if (review.snapshot.source != review.uni_id
                 or self.registry.student_uni(student_id) not in (None, review.uni_id)
                 or not db.pending_review(student_id, review.uni_id, review.review_id,
@@ -835,6 +860,9 @@ class PortalScraperFlow:
     def reject_review(self, review_id: str, *, student_id: str) -> None:
         """Student says the numbers look wrong -> discard, import nothing."""
         review = self._usable_review(review_id, student_id)
+        if review.manual:
+            self._discard(review)
+            return
         record = self.registry.latest(review.uni_id)
         if (record is not None
                 and record.version == review.adapter_version

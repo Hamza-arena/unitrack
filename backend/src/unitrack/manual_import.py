@@ -50,7 +50,9 @@ def _strict_int(value, where: str) -> int:
 
 
 def _safe_text(value) -> str:
-    text = str(value)
+    if not isinstance(value, str):
+        raise ValidationError("Expected text in manual import")
+    text = value.strip()
     # Spreadsheet formula injection guard for any future export.
     if text[:1] in ("=", "+", "-", "@"):
         text = "'" + text
@@ -66,6 +68,24 @@ def _require(data: dict, key: str, where: str):
 def snapshot_from_dict(data: dict, *, source: str) -> SourceSnapshot:
     if not isinstance(data, dict):
         raise ValidationError("manual import JSON must be an object")
+    groups = ("subjects", "work_items", "attendance")
+    if set(data) - set(groups):
+        raise ValidationError("Unknown section in manual import")
+    for key in groups:
+        rows = data.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ValidationError(f"{key} must be a list of records")
+        for row in rows:
+            for field in ("external_id", "subject_external_id"):
+                if field in row and (isinstance(row[field], bool)
+                                     or not isinstance(row[field], (int, str))):
+                    raise ValidationError(f"{field} must be text or a number")
+            for field in ("code", "teacher", "description"):
+                if row.get(field) is not None:
+                    row[field] = _safe_text(row[field])
+    count = sum(len(data.get(k, [])) for k in groups)
+    if not 0 < count <= MAX_IMPORT_ROWS:
+        raise ValidationError(f"Import must contain 1 to {MAX_IMPORT_ROWS} rows")
     subjects = [
         SourceSubject(
             external_id=str(_require(s, "external_id", "subject")),
@@ -95,8 +115,23 @@ def snapshot_from_dict(data: dict, *, source: str) -> SourceSnapshot:
                             if a.get("absent_classes") not in (None, "") else None))
         for a in data.get("attendance") or []
     ]
-    snapshot = SourceSnapshot(source=source, subjects=subjects,
-                              work_items=items, attendance=attendance)
+    def unique(rows, field):
+        found = {}
+        for row in rows:
+            key = getattr(row, field)
+            if key in found and found[key] != row:
+                raise ValidationError(f"Conflicting rows for {field} {key!r}")
+            found[key] = row
+        return list(found.values())
+
+    for row in attendance:
+        if row.absent_classes is None:
+            row.absent_classes = row.total_classes - row.present_classes
+        if row.absent_classes + row.present_classes != row.total_classes:
+            raise ValidationError("Present and absent must add up to the total.")
+    snapshot = SourceSnapshot(source=source, subjects=unique(subjects, "external_id"),
+                              work_items=unique(items, "external_id"),
+                              attendance=unique(attendance, "subject_external_id"))
     snapshot.validate()
     return snapshot
 
@@ -114,7 +149,7 @@ def import_json(text: str, *, source: str) -> SourceSnapshot:
 def import_csv(text: str, *, source: str) -> SourceSnapshot:
     if len((text or "").encode()) > MAX_IMPORT_BYTES:
         raise ValidationError("manual import too large")
-    reader = csv.DictReader(io.StringIO((text or "").lstrip("\ufeff")))
+    reader = csv.DictReader(io.StringIO((text or "").lstrip("\ufeff")), strict=True)
     if reader.fieldnames is None or "record_type" not in reader.fieldnames:
         raise ValidationError("manual CSV needs a record_type column (see CSV_TEMPLATE)")
     data: dict[str, list[dict]] = {"subjects": [], "work_items": [], "attendance": []}
@@ -122,18 +157,38 @@ def import_csv(text: str, *, source: str) -> SourceSnapshot:
         if line - 1 > MAX_IMPORT_ROWS:
             raise ValidationError(f"manual import exceeds {MAX_IMPORT_ROWS} rows")
         kind = (row.get("record_type") or "").strip().lower()
+        if None in row or not kind:
+            raise ValidationError(f"CSV line {line} has missing or extra fields")
         clean = {k: (v.strip() if isinstance(v, str) else v)
                  for k, v in row.items() if k and v not in (None, "")}
         clean.pop("record_type", None)
         if kind == "subject":
             data["subjects"].append(clean)
         elif kind in ("work", "work_item", "assignment", "quiz"):
+            if kind in ("assignment", "quiz"):
+                clean.setdefault("kind", kind)
             data["work_items"].append(clean)
         elif kind == "attendance":
             data["attendance"].append(clean)
         elif kind:
             raise ValidationError(f"CSV line {line}: unknown record_type {kind!r}")
     return snapshot_from_dict(data, source=source)
+
+
+def parse_upload(data: dict) -> SourceSnapshot:
+    if set(data) != {"content", "format"} or not isinstance(data["content"], str):
+        raise ValidationError("Supply a file as text with a CSV or JSON format.")
+    text = data["content"]
+    if len(text.encode()) > MAX_IMPORT_BYTES:
+        raise ValidationError("Manual import too large")
+    try:
+        if data["format"] == "csv":
+            return import_csv(text, source="manual")
+        if data["format"] == "json":
+            return import_json(text.lstrip("\ufeff"), source="manual")
+    except (csv.Error, OverflowError, RecursionError, UnicodeError) as exc:
+        raise ValidationError("Malformed import file") from exc
+    raise ValidationError("Choose a CSV or JSON file.")
 
 
 # ---------------------------------------------------------------------------
