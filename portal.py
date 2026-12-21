@@ -1,0 +1,135 @@
+"""Launch a private UniTrack dashboard and an isolated university browser."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import re
+import secrets
+import sys
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "backend" / "src"))
+
+from unitrack.http_api import dashboard_data, make_server
+from unitrack.models import ValidationError
+from unitrack.portal_browser import PortalBrowser
+from unitrack.service import UniTrackService
+
+
+async def demo_portal(route):
+    """Everything in this context is local, including the login simulation."""
+    address = route.request.url
+    if address == "https://campus.example/":
+        body = """<!doctype html><title>Sample university</title>
+        <main style="margin:10vh auto;max-width:34rem;font:18px system-ui;color:#16483c">
+        <h1>Northgate University</h1><p>Offline portal demonstration</p>
+        <a href="/courses">Continue as sample student</a></main>"""
+    elif address == "https://campus.example/courses":
+        body = (ROOT / "backend/examples/portal_c.html").read_text(encoding="utf-8")
+        body = body.replace("<body>", '<body style="font:16px system-ui;margin:4%;color:#16483c">'
+                            '<style>td,th{padding:8px;text-align:left}</style>'
+                            '<p>Student ID <b>DEMO-01</b></p><p>UniTrack will return to your dashboard.</p>')
+    else:
+        return await route.abort()
+    await route.fulfill(content_type="text/html; charset=utf-8", body=body)
+
+
+@asynccontextmanager
+async def private_app(browser, service, profile, demo):
+    # Only the dashboard page can contact this server. University pages run
+    # in their own temporary context without the binding or dashboard key.
+    key = secrets.token_urlsafe(32)
+    server = make_server(service, port=0, static_dir=ROOT / "frontend", dashboard_key=key)
+    base = f"http://127.0.0.1:{server.server_port}/"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        async def new_connector():
+            portal = await browser.new_context(no_viewport=True, accept_downloads=False,
+                                               service_workers="block")
+            if demo:
+                await portal.route("**/*", demo_portal)
+            return PortalBrowser(portal, service, profile, demo)
+
+        connector = await new_connector()
+        ui = await browser.new_context(no_viewport=True, service_workers="block")
+        app = await ui.new_page()
+
+        async def local_only(route):
+            if not route.request.url.startswith(base):
+                return await route.abort()
+            await route.continue_(headers={**route.request.headers, "X-UniTrack": key})
+
+        async def dispatch(source, command, args=None):
+            nonlocal connector
+            if source["frame"] != app.main_frame or app.url != base:
+                return {"error": "Open the UniTrack dashboard."}
+            try:
+                if command == "logout":
+                    if connector.lock.locked():
+                        raise ValidationError("Finish the current operation before ending the session.")
+                    await connector.context.close()
+                    connector = await new_connector()
+                    return {}
+                result = await connector.action(command, args or {})
+                if result.get("import") or (command == "status" and connector.approved):
+                    result["dashboard"] = dashboard_data(service)
+                return result
+            except ValidationError as exc:
+                return {"error": str(exc)[:500]}
+            except Exception:
+                # Browser exceptions can contain full URLs, including SSO data.
+                return {"error": "Could not read the portal. Check your connection and sign in again."}
+            finally:
+                if command == "login" and not app.is_closed():
+                    await app.bring_to_front()
+
+        await app.route("**/*", local_only)
+        await app.expose_binding("uniTrackPortal", dispatch)
+        await app.goto(base)
+        try:
+            yield app, connector
+        finally:
+            if browser.is_connected():
+                await connector.context.close()
+                await ui.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+async def launch(args):
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            channel=args.browser, headless=False, chromium_sandbox=True)
+        db = ":memory:" if args.demo else ROOT / f"portal-{args.profile}.db"
+        service = UniTrackService(db)
+        try:
+            async with private_app(browser, service, args.profile, args.demo) as (app, _):
+                print("UniTrack is open. Close the dashboard to end the private session.", flush=True)
+                await app.wait_for_event("close", timeout=0)
+        finally:
+            await browser.close()
+            service.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", default="personal", help="separate local name for each student and portal")
+    parser.add_argument("--demo", action="store_true", help="sample login and temporary database")
+    parser.add_argument("--browser", choices=["chrome", "msedge"], default="chrome")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", args.profile):
+        parser.error("Use 1–40 lowercase letters, numbers or hyphens for the profile.")
+    try:
+        asyncio.run(launch(args))
+    except ModuleNotFoundError as exc:
+        sys.exit(f"Missing {exc.name}. Install requirements-portal.txt in this Python environment.")
+    except KeyboardInterrupt:
+        pass

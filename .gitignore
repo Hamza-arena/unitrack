@@ -24,8 +24,15 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local QA screenshots
+# Local QA screenshots and runner artifacts
 preview/
+previews/
+.check/
+
+# Local headless browser profiles and pre-pull backups
+.chrome-headless*/
+.edge-headless/
+backup/
 
 # Mobile build tooling / artifacts (APK is shared as a file, not committed)
 mobile-tools/
