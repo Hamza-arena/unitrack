@@ -111,7 +111,14 @@ class AdapterRegistry:
         latest = self.latest(uni_id)
         return bool(latest and latest.status == "manual_only")
 
-    def _require_enrolled(self, actor: str, uni_id: str) -> None:
+    def _require_enrolled(self, actor: str, uni_id: str, review_id: str | None = None,
+                          version: int | None = None) -> None:
+        if review_id is not None:
+            if (self.student_uni(actor) not in (None, uni_id)
+                    or not self.storage.pending_review(actor, uni_id, review_id,
+                                                       self._now(), version)):
+                raise ValidationError("Review expired or belongs to a different enrollment.")
+            return
         if self.storage.student_uni(actor) != uni_id:
             raise ValidationError(
                 f"actor {actor!r} is not an enrolled student of {uni_id}; "
@@ -163,6 +170,7 @@ class AdapterRegistry:
         html_pages: dict[str, str],
         *,
         actor: str = "system",
+        review_id: str | None = None,
         generator: AdapterGenerator | None = None,
         timezone_name: str = "Asia/Karachi",
         expected_attendance: Optional[dict[str, tuple[int, int]]] = None,
@@ -179,7 +187,7 @@ class AdapterRegistry:
         """
         uni_id = normalise_uni_id(uni_id)
         assert_html_size(html_pages)
-        self._require_enrolled(actor, uni_id)
+        self._require_enrolled(actor, uni_id, review_id)
         generator = generator or DeterministicGenerator()
         access = detect_captcha_otp(html_pages)
         now = self._now()
@@ -232,13 +240,14 @@ class AdapterRegistry:
         return OnboardingResult(uni_id, version, status, access, validation)
 
     def confirm(self, uni_id: str, version: int, *, actor: str,
+                review_id: str | None = None,
                 acknowledge_extracted: bool = False) -> AdapterRecord:
         """Student confirms extracted numbers look right -> activate.
 
         Any previously active version is disabled (kept for history).
         """
         uni_id = normalise_uni_id(uni_id)
-        self._require_enrolled(actor, uni_id)
+        self._require_enrolled(actor, uni_id, review_id, version)
         row = self.storage.get_adapter_row(uni_id, version)
         if row is None:
             raise ValidationError(f"no adapter {uni_id} v{version}")
@@ -276,9 +285,10 @@ class AdapterRegistry:
         assert record is not None
         return record
 
-    def reject(self, uni_id: str, version: int, *, actor: str) -> None:
+    def reject(self, uni_id: str, version: int, *, actor: str,
+               review_id: str | None = None) -> None:
         uni_id = normalise_uni_id(uni_id)
-        self._require_enrolled(actor, uni_id)
+        self._require_enrolled(actor, uni_id, review_id, version)
         row = self.storage.get_adapter_row(uni_id, version)
         if row is None:
             raise ValidationError(f"no adapter {uni_id} v{version}")
@@ -294,7 +304,7 @@ class AdapterRegistry:
 
     # -- layout change ---------------------------------------------------------
     def check_layout(self, uni_id: str, html_pages: dict[str, str],
-                     *, actor: str = "sync") -> bool:
+                     *, actor: str = "sync", review_id: str | None = None) -> bool:
         """True if layout still matches the active adapter.
 
         On mismatch the active adapter is marked stale (regeneration
@@ -302,6 +312,8 @@ class AdapterRegistry:
         touched, so dashboards keep showing it with old last_updated.
         """
         uni_id = normalise_uni_id(uni_id)
+        if review_id is not None or actor != "sync":
+            self._require_enrolled(actor, uni_id, review_id)
         active = self.active_adapter(uni_id)
         if active is None:
             return False

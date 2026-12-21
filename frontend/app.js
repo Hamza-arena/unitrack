@@ -122,6 +122,8 @@ let view='signup', filter='All', group='Pending', period='Week', selected=today(
 let authToken = sessionStorage.getItem('unitrack-token') || '';
 let currentUser = null;
 let authError = '';
+let demoLogin = null;
+let enrollment = {};
 let adminData = null;
 const adminSearch = {q:'',role:'',status:'',sort:'newest',limit:10,offset:0,total:0};
 let adminSearchTimer = null;
@@ -287,7 +289,7 @@ function result(c) {
     number===0?'Attend your next class.':`You can miss ${number} more ${number===1?'class':'classes'}.`;
   const projected = status==='Short' ? (present+needed)*100/(total+needed):present*100/(total+number);
   return `<span class="${statusClass(status)}">${percentage(c)}% now · ${status}</span>
-    <strong>${text}</strong><small>${number===0?`One more absence would put you below ${limit}%.`:`That brings you to ${+projected.toFixed(1)}% attendance.`}</small>`;
+    <strong>${text}</strong><small>${status==='Warning' && number===0?`One more absence would put you below ${limit}%.`:`That brings you to ${+projected.toFixed(1)}% attendance.`}</small>`;
 }
 function attendancePage(){
   return `${pageTitle('Attendance',`Your minimum is ${limit}% in each subject.`)}
@@ -374,7 +376,7 @@ function loginPage(){
     authField('Password','password','password','autocomplete="current-password" placeholder="Your password"'),
     'Sign in',
     `<button class="link wide" data-go="signup">New here? Create account ${icon('arrow',16)}</button>
-     <small>Use the email and password you created for UniTrack.</small>`);
+     ${demoLogin?`<p class="demo-note">Local demo only<br>${esc(demoLogin.email)} · ${esc(demoLogin.password)}</p>`:'<small>Use the email and password you created for UniTrack.</small>'}`);
 }
 function signupPage(){
   return authCard('Create your account','Use your own email. Next, connect your university portal with its link, ID and password.','signup-form',
@@ -398,6 +400,7 @@ function adminAccountsList(){
           <span style="min-width:170px"><strong>${esc(u.display_name)}</strong>
           <small>${esc(u.email)} · ${esc(u.role)} · ${u.data.subjects} subjects · ${u.data.work_items} tasks</small></span>
           <span style="flex:none;white-space:nowrap" class="tag ${u.status==='active'?'safe':'short'}">${u.status==='active'?'Active':'Disabled'}</span>
+          <button class="link" data-cmd="admin-reset" data-id="${esc(u.id)}">Reset university</button>
           ${u.id===currentUser?.id?'':`<button class="link" data-cmd="${u.status==='active'?'admin-disable':'admin-enable'}" data-id="${esc(u.id)}">${u.status==='active'?'Disable':'Enable'}</button>`}
         </div>`).join('');
 }
@@ -449,10 +452,12 @@ function adminPage(){
 function portalPage(){
   const r = portalReview;
   const form = `<section class="card"><h2>Connect your university portal</h2>
+    ${enrollment.university?`<div class="note"><strong>Linked to ${esc(enrollment.university)}</strong>
+      ${enrollment.confirmed?'<p>To switch after a confirmed import, ask an admin to reset your university.</p>':'<button class="link wide" data-cmd="change-university">Change university</button>'}</div>`:''}
     <p>Enter your portal details once. UniTrack logs in, reads your subjects, tasks and attendance, and shows a review before importing anything.</p>
     <form id="portal-form">
       <label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="e.g. Superior University Lahore" autocomplete="organization"></label>
-      <label>University ID <small>(auto — same for every student of this university)</small><input name="uni_id" value="${esc(portalForm.uni_id)}" placeholder="superior-university-lahore" autocomplete="off"></label>
+      <label>University ID <small>(generated from the name unless you enter one)</small><input name="uni_id" value="${esc(enrollment.university||portalForm.uni_id)}" placeholder="superior-university-lahore" autocomplete="off" ${enrollment.university?'readonly':''}></label>
       <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>
       <label>Portal username / email<input name="username" value="${esc(portalForm.username)}" required autocomplete="username"></label>
       <label>Portal password<input name="password" type="password" required autocomplete="current-password"></label>
@@ -631,6 +636,31 @@ function tick(){
   if(expired) render();
 }
 const commands = {
+  'change-university'(){
+    modal('Change university?',`<p>Unlink ${esc(enrollment.university)} so you can enter the correct university. No portal data has been imported. Your manual entries will stay.</p>
+      <button class="primary wide" data-cmd="confirm-reset">Change university</button>
+      <button class="link wide" data-cmd="close">Cancel</button>`);
+  },
+  'admin-reset'(id){
+    const target=adminData.users.find(u=>u.id===id);
+    if(!target) return;
+    modal('Reset university?',`<p>Unlink the portal for ${esc(target.email)} and archive its imported records. They will leave the dashboard. Manual subjects will stay. This action is logged.</p>
+      <button class="primary wide" data-cmd="confirm-reset" data-id="${esc(id)}">Reset university</button>
+      <button class="link wide" data-cmd="close">Cancel</button>`);
+  },
+  async 'confirm-reset'(id){
+    try{
+      await api(id?`/admin/users/${encodeURIComponent(id)}/reset-university`:'/portal/change-university',
+        {method:'POST',body:JSON.stringify({confirm:true})});
+      if(!id||id===currentUser.id){
+        portalForm={uni_name:'',uni_id:'',portal_url:'',username:''};
+        enrollment={}; portalReview=null; portalError=''; portalErrorCode='';
+        await loadFromBackend();
+      }
+      if(id) await loadAdmin();
+      sheet.close(); render(); notify('University unlinked.');
+    }catch(error){ sheet.close(); notify(error.message); }
+  },
   theme(){
     const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
     document.documentElement.dataset.theme=next;
@@ -670,6 +700,8 @@ const commands = {
     Object.assign(adminSearch,{q:'',role:'',status:'',sort:'newest',offset:0,total:0});
     sessionStorage.removeItem('unitrack-token');
     courses=[]; tasks=[]; recomputeEnrolled(); portalReview=null;
+    enrollment={}; portalError=''; portalErrorCode='';
+    portalForm={uni_name:'',uni_id:'',portal_url:'',username:''};
     navigate('login');
     notify('Signed out.');
   },
@@ -855,7 +887,7 @@ document.addEventListener('submit',e=>{
     resetTimer();
   }
 });
-// ---- Backend connection (same-origin; demo data stays as fallback) ----
+// ---- Same-origin backend connection ----
 async function api(path,options={}){
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),options.timeout||4000);
@@ -895,8 +927,9 @@ function courseStyle(name){
 async function loadFromBackend(){
   if(!authToken||!currentUser||currentUser.must_change_password) return false;
   try{
-    const [subjectsData,attendanceData,assignmentsData,settings]=await Promise.all([
-      api('/subjects'),api('/attendance'),api('/assignments'),api('/settings')]);
+    const [subjectsData,attendanceData,assignmentsData,settings,link]=await Promise.all([
+      api('/subjects'),api('/attendance'),api('/assignments'),api('/settings'),api('/portal/enrollment')]);
+    enrollment=link;
     const attendanceBySubject=new Map(attendanceData.subjects.map(row=>[row.subject_id,row]));
     const mappedCourses=subjectsData.subjects.map(subject=>{
       const row=attendanceBySubject.get(subject.id);
@@ -985,9 +1018,9 @@ document.addEventListener('submit',async e=>{
   if(e.target.id==='portal-form'){
     e.preventDefault();
     const data=Object.fromEntries(new FormData(e.target).entries());
+    portalForm={uni_name:data.uni_name||'',uni_id:data.uni_id,portal_url:data.portal_url||'',username:data.username||''};
     if(!String(data.uni_id||'').trim())
       data.uni_id=String(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
-    portalForm={uni_name:data.uni_name||'',uni_id:data.uni_id,portal_url:data.portal_url||'',username:data.username||''};
     delete data.uni_name;
     portalBusy=true; portalError=''; portalErrorCode=''; portalStep=0; render();
     const stepTimer=setInterval(()=>{ if(portalStep<2){portalStep++; if(view==='portal'&&!portalReview) render();} },6000);
@@ -1025,7 +1058,12 @@ document.addEventListener('submit',async e=>{
   }
 });
 async function boot(){
+  try{
+    const health=await api('/health');
+    if(health.demo===true) demoLogin=health.demo_login;
+  }catch{}
   view=authToken?'overview':'signup';
+  if(!authToken&&demoLogin) view='login';
   render();
   if(!authToken) return;
   try{

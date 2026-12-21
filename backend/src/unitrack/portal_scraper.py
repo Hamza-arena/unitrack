@@ -595,7 +595,7 @@ class ScrapeReview:
     # Internal bookkeeping (not shown): who imports where, expiry, state.
     user_id: str = ""
     expires_at: Optional[datetime] = None
-    adapter_confirmed: bool = False
+    portal_origin: str = ""
 
     @property
     def counts(self) -> dict[str, int]:
@@ -689,18 +689,22 @@ class PortalScraperFlow:
         call (form submission) and is never stored or logged.
         """
         uni_id = normalise_uni_id(uni_id)
+        if uni_id in {"manual", "sample", "seed", "demo"}:
+            raise PortalScraperError("Choose a university name. That ID is reserved.")
         if not (username or "").strip() or not portal_secret:
             raise PortalLoginError(
                 "enter your portal username/email and portal secret.")
         url = _validate_portal_url(portal_url)
         enrolled = self.registry.student_uni(student_id)
-        if enrolled is None:
-            self.registry.enroll(student_id, uni_id)
-        elif enrolled != uni_id:
+        if enrolled and enrolled != uni_id:
             raise PortalScraperError(
-                f"this student belongs to {enrolled}; refusing to log "
-                f"in to {uni_id}'s portal. A student only ever syncs "
-                "their own university.")
+                f"Your account is linked to {enrolled}. Use Change university "
+                "or ask an admin for a reset after an import. Nothing was imported.")
+        scheme, host, port = _origin(url)
+        origin = f"{scheme}://{host}:{port}"
+        if self.service.storage.portal_origin(uni_id) not in (None, origin):
+            raise PortalScraperError("This address does not match the university's "
+                                     "confirmed portal. Nothing was imported.")
         last = self._last_attempt.get(student_id)
         if (self.min_interval_seconds and last is not None
                 and (self.clock() - last).total_seconds()
@@ -716,12 +720,31 @@ class PortalScraperFlow:
                 "auto-sync is off for it. Log in yourself and use "
                 "manual import. Nothing was imported.")
 
+        self.expire_reviews()
+        self._discard_student_reviews(student_id)
+        review_id = _secrets.token_hex(16)
+        db = self.service.storage
+        db.begin_review(student_id, uni_id, review_id, self.clock() + self.review_ttl)
+        try:
+            review = self._prepare_review(student_id, uni_id, url, username, portal_secret,
+                                          user_id or student_id, timezone_name, review_id)
+            review.portal_origin = origin
+            db.bind_review(student_id, review_id, review.adapter_version, review.expires_at)
+            self._reviews[review_id] = review
+            return review
+        except Exception:
+            db.discard_review(student_id, review_id)
+            raise
+
+    def _prepare_review(self, student_id: str, uni_id: str, url: str, username: str,
+                        portal_secret: str, user_id: str, timezone_name: str,
+                        review_id: str) -> ScrapeReview:
         transport = (self.transport_factory() if self.transport_factory
                      else self.transport or UrllibTransport(self.timeout))
         session = PortalSession(transport, url)
         try:
             landing = self._login(session, url, username.strip(),
-                                  portal_secret, uni_id, student_id)
+                                  portal_secret, uni_id, student_id, review_id)
             crawl = self._crawl(session, landing)
         finally:
             session.close()
@@ -745,8 +768,7 @@ class PortalScraperFlow:
             student_id=student_id, uni_id=uni_id, bundle=bundle,
             has_work=has_work, has_attendance=has_attendance,
             crawl=crawl, user_id=user_id or student_id,
-            timezone_name=timezone_name)
-        self._reviews[review.review_id] = review
+            timezone_name=timezone_name, review_id=review_id)
         self.service.storage.audit(
             self.clock(), student_id, "portal_scrape_review_ready",
             {"uni_id": uni_id, "adapter_version": review.adapter_version,
@@ -765,8 +787,24 @@ class PortalScraperFlow:
                 "check the extracted subjects, tasks and attendance "
                 "against your portal first, then confirm. "
                 "Nothing was imported yet.")
+        db = self.service.storage
+        try:
+            with db.atomic():
+                return self._commit_review(review)
+        finally:
+            self._discard(review)
+
+    def _commit_review(self, review: ScrapeReview) -> ImportResult:
+        student_id = review.student_id
+        db = self.service.storage
         review.snapshot.validate()
-        if not review.adapter_confirmed:
+        if (review.snapshot.source != review.uni_id
+                or self.registry.student_uni(student_id) not in (None, review.uni_id)
+                or not db.pending_review(student_id, review.uni_id, review.review_id,
+                                         self.clock(), review.adapter_version)):
+            raise ReviewError("Enrollment changed. Nothing was imported.")
+        db.remember_origin(review.uni_id, review.portal_origin)
+        if review.adapter_version:
             record = self.registry.latest(review.uni_id)
             if record is None or record.version != review.adapter_version:
                 raise ReviewError(
@@ -776,16 +814,16 @@ class PortalScraperFlow:
             if record.status == "pending_confirmation":
                 self.registry.confirm(
                     review.uni_id, review.adapter_version,
-                    actor=student_id, acknowledge_extracted=True)
+                    actor=student_id, review_id=review.review_id, acknowledge_extracted=True)
             elif record.status != "active":
                 raise ReviewError(
                     f"adapter v{review.adapter_version} is "
                     f"{record.status}; it cannot import. Run the sync "
                     "again. Nothing was imported.")
-            review.adapter_confirmed = True
         result = self.service.import_snapshot(
             review.snapshot, now=self.clock(), user_id=review.user_id)
-        del self._reviews[review_id]
+        if not self.registry.student_uni(student_id):
+            self.registry.enroll(student_id, review.uni_id)
         self.service.storage.audit(
             self.clock(), student_id, "portal_scrape_imported",
             {"uni_id": review.uni_id,
@@ -797,7 +835,6 @@ class PortalScraperFlow:
     def reject_review(self, review_id: str, *, student_id: str) -> None:
         """Student says the numbers look wrong -> discard, import nothing."""
         review = self._usable_review(review_id, student_id)
-        del self._reviews[review_id]
         record = self.registry.latest(review.uni_id)
         if (record is not None
                 and record.version == review.adapter_version
@@ -805,19 +842,55 @@ class PortalScraperFlow:
             # A rejected generated config must not be confirmed later by
             # anyone; the next scrape regenerates from scratch.
             self.registry.reject(review.uni_id, review.adapter_version,
-                                 actor=student_id)
+                                 actor=student_id, review_id=review_id)
+        self._discard(review)
         self.service.storage.audit(
             self.clock(), student_id, "portal_scrape_rejected",
             {"uni_id": review.uni_id,
              "adapter_version": review.adapter_version})
 
+    def _discard(self, review: ScrapeReview) -> None:
+        self._reviews.pop(review.review_id, None)
+        self.service.storage.discard_review(review.student_id, review.review_id)
+
+    def _discard_student_reviews(self, student: str) -> None:
+        for review in list(self._reviews.values()):
+            if review.student_id == student:
+                self._discard(review)
+
+    def expire_reviews(self) -> None:
+        now = self.clock()
+        for review in list(self._reviews.values()):
+            if review.expires_at and now >= review.expires_at:
+                self._discard(review)
+
+    def enrollment(self, student: str) -> dict:
+        uni = self.registry.student_uni(student)
+        return {"university": uni, "confirmed": bool(
+            uni and self.service.storage.has_portal_data(student, uni))}
+
+    def reset_university(self, student: str, *, admin_id: str | None = None) -> None:
+        db = self.service.storage
+        with db.atomic():
+            state = self.enrollment(student)
+            uni = state["university"]
+            if not uni:
+                raise ReviewError("There is no university linked to this account.")
+            if state["confirmed"] and admin_id is None:
+                raise ReviewError("A confirmed import exists. Ask an admin to reset your university.")
+            db.reset_enrollment(student, uni, self.clock())
+            db.audit(self.clock(), admin_id or student,
+                     "admin.university_reset" if admin_id else "student.university_changed",
+                     {"target": student, "uni_id": uni, "archived": state["confirmed"]})
+        self._discard_student_reviews(student)
+
     # -- login ---------------------------------------------------------------
     def _login(self, session: PortalSession, url: str, username: str,
                portal_secret: str, uni_id: str,
-               student_id: str) -> PortalResponse:
+               student_id: str, review_id: str) -> PortalResponse:
         first = session.request("GET", url)
         self._check_challenge(first.body, uni_id, student_id,
-                              record_manual_only=True)
+                              review_id=review_id)
         form = _login_form(first.body)
         if form is None:
             if first.status in (401, 403):
@@ -873,7 +946,7 @@ class PortalScraperFlow:
         response = session.request("POST", action, data=data)
         data.clear()
         self._check_challenge(response.body, uni_id, student_id,
-                              record_manual_only=True)
+                              review_id=review_id)
         if response.status in (401, 403) or _login_form(response.body):
             raise PortalLoginError(
                 "portal login failed: the portal returned to the login "
@@ -893,16 +966,16 @@ class PortalScraperFlow:
         return has_data and has_logout
 
     def _check_challenge(self, body: str, uni_id: str, student_id: str,
-                         *, record_manual_only: bool) -> None:
+                         *, review_id: str) -> None:
         access = detect_captcha_otp(body)
         if access.auto_sync_allowed:
             return
         kind = "CAPTCHA" if access.captcha else "OTP / two-factor"
-        if record_manual_only and not self.registry.is_manual_only(uni_id):
+        if not self.registry.is_manual_only(uni_id):
             # Record through the existing registry path so every later
             # student of this university gets the manual route too.
             self.registry.onboard_university(
-                uni_id, {"login": body}, actor=student_id)
+                uni_id, {"login": body}, actor=student_id, review_id=review_id)
         raise CaptchaOtpError(
             f"this portal asks for {kind} at login. UniTrack never "
             "bypasses that, so auto-sync is off for this university: "
@@ -993,7 +1066,7 @@ class PortalScraperFlow:
     def _resolve_adapter(self, *, student_id: str, uni_id: str,
                          bundle: dict[str, str], has_work: bool,
                          has_attendance: bool, crawl: _CrawlResult,
-                         user_id: str, timezone_name: str) -> ScrapeReview:
+                         user_id: str, timezone_name: str, review_id: str) -> ScrapeReview:
         warnings = list(crawl.warnings)
         if crawl.skipped_cross_origin:
             warnings.append(
@@ -1051,7 +1124,7 @@ class PortalScraperFlow:
                     old.attendance_table or old.card_mode)
                 if active is not None:
                     self.registry.check_layout(
-                        uni_id, bundle, actor=student_id)
+                        uni_id, bundle, actor=student_id, review_id=review_id)
                 regenerated = True
                 if (old_had_work and not has_work) or (
                         old_had_attendance and not has_attendance):
@@ -1064,7 +1137,7 @@ class PortalScraperFlow:
                         "adapter check before auto-sync can resume.")
             try:
                 result = self.registry.onboard_university(
-                    uni_id, bundle, actor=student_id,
+                    uni_id, bundle, actor=student_id, review_id=review_id,
                     generator=self.generator, timezone_name=timezone_name)
             except AdapterLayoutError as exc:
                 raise PortalLayoutError(
@@ -1114,7 +1187,7 @@ class PortalScraperFlow:
                      and "source" in (record.config or {})
                      else timezone_name)
         return ScrapeReview(
-            review_id=_secrets.token_hex(16),
+            review_id=review_id,
             uni_id=uni_id, student_id=student_id,
             adapter_version=version, reused_existing=reused,
             regenerated=regenerated,
@@ -1153,8 +1226,8 @@ class PortalScraperFlow:
                 "this review is no longer available (already used, "
                 "rejected, or from another student). Run the sync "
                 "again; nothing was imported.")
-        if review.expires_at is not None and self.clock() > review.expires_at:
-            del self._reviews[review_id]
+        if review.expires_at is not None and self.clock() >= review.expires_at:
+            self._discard(review)
             raise ReviewError(
                 "this review expired before confirmation. Run the "
                 "sync again; nothing was imported.")

@@ -19,7 +19,8 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .adapters import SampleAdapter
-from .auth import AuthError, AuthService
+from .auth import (AuthError, AuthService, DEMO_ADMIN_EMAIL, DEMO_ADMIN_PASSWORD,
+                   DEMO_STUDENT_EMAIL, DEMO_STUDENT_PASSWORD)
 from .models import AttendanceRecord, Subject, UserSettings, ValidationError, WorkItem
 from .portal_scraper import PortalScraperError, PortalScraperFlow
 from .registry import AdapterRegistry
@@ -59,6 +60,7 @@ class _Handler(BaseHTTPRequestHandler):
     auth: AuthService         # injected by make_server
     portal_flow: PortalScraperFlow  # injected by make_server
     static_dir: Optional[Path] = None
+    demo = False
 
     def log_message(self, *args: object) -> None:
         pass
@@ -147,7 +149,11 @@ class _Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if parsed.path == "/health":
-                self._send(200, {"ok": True, "service": "unitrack-backend"})
+                health = {"ok": True, "service": "unitrack-backend", "demo": self.demo}
+                if self.demo:
+                    health["demo_login"] = {"email": DEMO_STUDENT_EMAIL,
+                                            "password": DEMO_STUDENT_PASSWORD}
+                self._send(200, health)
                 return
             if not parsed.path.startswith(_API_PREFIXES):
                 if self._send_static(parsed.path):
@@ -162,6 +168,8 @@ class _Handler(BaseHTTPRequestHandler):
             uid = user.id
             if parsed.path == "/dashboard":
                 self._send(200, self.service.dashboard(user_id=uid))
+            elif parsed.path == "/portal/enrollment":
+                self._send(200, self.portal_flow.enrollment(uid))
             elif parsed.path == "/assignments":
                 include = query.get("include_submitted", ["true"])[0].lower() != "false"
                 self._send(200, {"items": self.service.assignments(
@@ -273,6 +281,20 @@ class _Handler(BaseHTTPRequestHandler):
                 settings = self.service.update_settings(
                     UserSettings(**merged), uid)
                 self._send(200, _settings_dict(settings))
+            elif parsed.path == "/portal/change-university":
+                if data != {"confirm": True} or data["confirm"] is not True:
+                    raise ValidationError("Confirm the university change first.")
+                self.portal_flow.reset_university(uid)
+                self._send(200, {"ok": True})
+            elif parsed.path.startswith("/admin/users/") and parsed.path.endswith("/reset-university"):
+                self.auth.require_admin(user)
+                target = unquote(parsed.path[len("/admin/users/"):-len("/reset-university")])
+                if not self.auth.accounts.by_id(target):
+                    raise AuthError("user not found", 404)
+                if data.get("confirm") is not True:
+                    raise ValidationError("Confirm the reset first.")
+                self.portal_flow.reset_university(target, admin_id=uid)
+                self._send(200, {"ok": True})
             elif parsed.path == "/portal/scrape":
                 # Portal secret is used for this one login only: never
                 # stored, logged, or echoed back.  Imports nothing --
@@ -286,16 +308,15 @@ class _Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/portal/scrape/confirm":
                 result = self.portal_flow.confirm_review(
                     data.get("review_id", ""), student_id=uid,
-                    acknowledge_extracted=bool(
-                        data.get("acknowledge_extracted")))
+                    acknowledge_extracted=data.get("acknowledge_extracted") is True)
                 self._send(200, {"import": result.to_dict()})
             elif parsed.path == "/portal/scrape/reject":
                 self.portal_flow.reject_review(
                     data.get("review_id", ""), student_id=uid)
                 self._send(200, {"ok": True})
-            elif parsed.path == "/seed/demo":
+            elif self.demo and parsed.path == "/seed/demo":
                 self._send(200, seed_demo(self.service, uid))
-            elif parsed.path == "/sync/sample":
+            elif self.demo and parsed.path == "/sync/sample":
                 result = self.service.sync(
                     SampleAdapter(base_time=self.service.now()), user_id=uid)
                 self._send(200, result.to_dict())
@@ -319,13 +340,20 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(exc)})
 
 
+class _Server(HTTPServer):
+    def service_actions(self):
+        self.RequestHandlerClass.portal_flow.expire_reviews()
+
+
 def make_server(service: UniTrackService, host: str = "127.0.0.1",
                 port: int = 8765,
                 static_dir: str | Path | None = None,
                 auth: AuthService | None = None,
-                portal_flow: PortalScraperFlow | None = None) -> HTTPServer:
+                portal_flow: PortalScraperFlow | None = None,
+                demo: bool = False) -> HTTPServer:
     handler = type("BoundHandler", (_Handler,), {
         "service": service,
+        "demo": demo,
         "auth": auth or AuthService(service.storage, clock=service.clock),
         # One flow per server so pending reviews survive between the
         # scrape and confirm calls (in memory only, short-lived).
@@ -337,7 +365,7 @@ def make_server(service: UniTrackService, host: str = "127.0.0.1",
     })
     # Single-threaded on purpose: one SQLite connection, requests
     # queue instead of racing it.  Plenty for a local/LAN student app.
-    return HTTPServer((host, port), handler)
+    return _Server((host, port), handler)
 
 
 def _default_frontend_dir() -> Optional[Path]:
@@ -361,8 +389,10 @@ def serve(db_path: str = "unitrack.db", host: str = "127.0.0.1",
                   f"{result['work_items']} work items")
         print("DEMO MODE (explicit --demo): demo accounts/data seeded. "
               "Never use for a real account.")
+        print(f"Demo student: {DEMO_STUDENT_EMAIL} / {DEMO_STUDENT_PASSWORD}")
+        print(f"Demo admin: {DEMO_ADMIN_EMAIL} / {DEMO_ADMIN_PASSWORD} (change on first login)")
     frontend = Path(static_dir) if static_dir else _default_frontend_dir()
-    server = make_server(service, host, port, static_dir=frontend, auth=auth)
+    server = make_server(service, host, port, static_dir=frontend, auth=auth, demo=seed)
     print(f"UniTrack on http://{host}:{port} (Ctrl+C to stop)")
     if frontend:
         print(f"Serving frontend from {frontend}")

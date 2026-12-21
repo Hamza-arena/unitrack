@@ -44,12 +44,12 @@ CONFIG_VERSION = 1
 _HEADER_ROLES: list[tuple[str, tuple[str, ...]]] = [
     ("external_id", ("id", "ref", "reference", "sr", "s no", "serial")),
     ("subject_name", ("course name", "subject name", "course title", "subject title")),
-    ("subject", ("course code", "subject code", "course", "subject", "code")),
+    ("subject", ("course code", "subject code", "course", "subject", "code", "module")),
     ("title", ("assignment title", "task title", "task", "title", "work",
-               "activity", "assignment", "quiz")),
+               "activity", "assignment", "quiz", "quiz title")),
     ("kind", ("type", "kind", "category")),
     ("deadline", ("deadline", "due date", "due", "submission date", "submit by",
-                  "date due", "last date")),
+                  "date due", "last date", "due on")),
     ("status", ("status", "state", "submitted", "submission status")),
     ("total", ("total classes", "classes held", "held", "conducted", "total",
                "lectures held", "total lectures")),
@@ -76,6 +76,7 @@ DATE_FORMATS = (
     "%d %b %Y, %I:%M %p", "%d %b %Y %I:%M %p", "%d %b %Y",
     "%d-%m-%Y %H:%M", "%d/%m/%Y %H:%M", "%d/%m/%Y",
     "%m/%d/%Y %H:%M", "%m/%d/%Y",
+    "%d/%m/%Y %I:%M %p", "%m/%d/%Y %I:%M %p",
     "%b %d, %Y %I:%M %p", "%B %d, %Y",
     "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S",
 )
@@ -90,11 +91,13 @@ class TableSpec:
     date_format: str | None = None
     status_map: dict[str, str] = field(default_factory=dict)
     kind_map: dict[str, str] = field(default_factory=dict)
+    match_by_title: bool = False
 
     def to_dict(self) -> dict:
         return {"header_signature": self.header_signature,
                 "columns": self.columns, "date_format": self.date_format,
-                "status_map": self.status_map, "kind_map": self.kind_map}
+                "status_map": self.status_map, "kind_map": self.kind_map,
+                "match_by_title": self.match_by_title}
 
     @classmethod
     def from_dict(cls, data: dict) -> "TableSpec":
@@ -106,6 +109,7 @@ class TableSpec:
         return cls(header_signature=list(data["header_signature"]),
                    columns=columns,
                    date_format=data.get("date_format"),
+                   match_by_title=data.get("match_by_title") is True,
                    status_map=dict(data.get("status_map") or {}),
                    kind_map=dict(data.get("kind_map") or {}))
 
@@ -222,8 +226,11 @@ def table_roles(header: list[str]) -> dict[str, int]:
     return _roles_for_header(header)
 
 
-def _infer_date_format(cells: list[str]) -> str | None:
+def _infer_date_format(cells: list[str], order: str) -> str | None:
     for fmt in DATE_FORMATS:
+        if ((order == "mdy" and fmt.startswith(("%d/", "%d-")))
+                or (order == "dmy" and fmt.startswith("%m/"))):
+            continue
         ok = 0
         for cell in cells:
             try:
@@ -237,7 +244,8 @@ def _infer_date_format(cells: list[str]) -> str | None:
 
 
 def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
-                        timezone_name: str = "Asia/Karachi") -> ParserConfig:
+                        timezone_name: str = "Asia/Karachi",
+                        date_order: str = "auto") -> ParserConfig:
     """Work out a parser config from sample portal HTML.
 
     Raises AdapterLayoutError if neither a work table, an attendance table,
@@ -278,8 +286,10 @@ def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
                     for t in known_work):
                 deadline_cells = [r[roles["deadline"]] for r in rows
                                   if len(r) > roles["deadline"]]
-                fmt = _infer_date_format(deadline_cells)
-                if fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y", "%d-%m-%Y %H:%M"):
+                if date_order not in ("auto", "dmy", "mdy"):
+                    raise ValidationError("Unknown date order")
+                fmt = _infer_date_format(deadline_cells, date_order)
+                if date_order == "auto" and fmt and fmt.startswith(("%d/", "%d-")):
                     days = []
                     for cell in deadline_cells:
                         m = re.match(r"(\d{1,2})[/-]", cell.strip())
@@ -314,6 +324,7 @@ def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
                     config.warnings.append("work table has no subject column")
                 spec = TableSpec(
                     header_signature=header, columns=roles, date_format=fmt,
+                    match_by_title="external_id" not in roles,
                     status_map=status_map, kind_map=kind_map)
                 if config.work_table is None:
                     config.work_table = spec
@@ -445,10 +456,14 @@ def run_parser_config(config: ParserConfig,
     attendance_specs += config.extra_attendance_tables
     for spec in attendance_specs:
         for table in _find_tables(tables, spec):
+            seen_codes = set()
             for row in table[1:]:
                 if not any(c.strip() for c in row):
                     continue
                 code, name = _subject_code_name(row, spec.columns)
+                if code in seen_codes:
+                    raise AdapterLayoutError("duplicate attendance row in one table")
+                seen_codes.add(code)
                 subjects.setdefault(code, SourceSubject(code, name, code=code))
                 total = _int(_cell(row, spec.columns, "total"), "total")
                 if "present" in spec.columns:
@@ -476,11 +491,16 @@ def run_parser_config(config: ParserConfig,
                 code, name = _subject_code_name(row, spec.columns)
                 subjects.setdefault(code, SourceSubject(code, name, code=code))
                 title = _cell(row, spec.columns, "title")
-                external_id = (_cell(row, spec.columns, "external_id")
-                               if "external_id" in spec.columns
-                               else f"{code}:{title}:{_cell(row, spec.columns, 'deadline')}")
+                if "external_id" in spec.columns:
+                    external_id = _cell(row, spec.columns, "external_id")
+                elif spec.match_by_title:
+                    external_id = f"{code}:{title}"
+                else:  # Keep IDs stable for previously saved adapters.
+                    external_id = f"{code}:{title}:{_cell(row, spec.columns, 'deadline')}"
+                default_kind = ("quiz" if spec.header_signature[spec.columns["title"]]
+                                in ("quiz", "quiz title") else "assignment")
                 kind_word = (_cell(row, spec.columns, "kind").lower()
-                             if "kind" in spec.columns else "assignment")
+                             if "kind" in spec.columns else default_kind)
                 kind = spec.kind_map.get(kind_word) or KIND_SYNONYMS.get(kind_word)
                 if kind is None:
                     raise AdapterLayoutError(f"unknown kind word {kind_word!r}")

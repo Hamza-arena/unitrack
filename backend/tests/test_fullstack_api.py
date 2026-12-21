@@ -20,7 +20,7 @@ FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 class FullstackApiTests(unittest.TestCase):
     def setUp(self):
         self.service = UniTrackService(":memory:")
-        self.server = make_server(self.service, port=0, static_dir=FRONTEND)
+        self.server = make_server(self.service, port=0, static_dir=FRONTEND, demo=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -61,6 +61,7 @@ class FullstackApiTests(unittest.TestCase):
                 return exc.code, body.decode()
 
     def test_seed_demo_once_then_noop(self):
+        self.assertIs(self.call("GET", "/health")[1]["demo"], True)
         status, result = self.call("POST", "/seed/demo", {})
         self.assertEqual(status, 200)
         self.assertTrue(result["seeded"])

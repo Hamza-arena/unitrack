@@ -143,7 +143,7 @@ class HttpSecurityTests(unittest.TestCase):
         self.accounts = self.auth.ensure_demo_accounts()
         seed_demo(self.service, self.accounts["user_id"])
         self.server = make_server(self.service, port=0, static_dir=FRONTEND,
-                                  auth=self.auth)
+                                  auth=self.auth, demo=True)
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        daemon=True)
         self.thread.start()

@@ -28,7 +28,10 @@ if __name__ == "__main__":
     lan = "--lan" in sys.argv[1:]
     demo = "--demo" in sys.argv[1:]
     port = int(args[0]) if args else 8765
-    db = args[1] if len(args) > 1 else str(ROOT / "unitrack.db")
+    if demo and lan:
+        sys.exit("Demo accounts are for local testing only. Remove --lan.")
+    default_db = "unitrack-demo.db" if demo else "unitrack.db"
+    db = args[1] if len(args) > 1 else str(ROOT / default_db)
     host = "0.0.0.0" if lan else "127.0.0.1"
     print(f"Open http://127.0.0.1:{port} in your browser")
     if lan:

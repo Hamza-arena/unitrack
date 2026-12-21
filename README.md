@@ -49,8 +49,16 @@ email/name, role and status filters, sorting (newest, email, name, most
 data) and pagination, backed by
 `GET /admin/users?q=&role=&status=&sort=&limit=&offset=`.
 
-Explicit demo mode for screenshots/tests only: `python3 run.py --demo`
-(seeds demo accounts/data; never use it for a real account).
+For local screenshots and tests only, run `python3 run.py --demo`.
+It uses a separate `unitrack-demo.db` by default and refuses `--lan`.
+Sign in as `student@unitrack.local` with `Student123!` or as
+`admin@unitrack.local` with `ChangeMe123!` (change on first login).
+These are public test credentials. Never use a real database or account in demo mode.
+
+The university link becomes permanent when you confirm a portal review.
+Before the first import, **Change university** clears a mistaken link.
+Afterwards an administrator can reset it and archive the old portal records.
+Both actions are audited. Pending reviews expire after 30 minutes.
 
 > **Local/LAN only for now:** accounts and tokens are real, but do not
 > expose this server publicly over plain HTTP — put HTTPS in front first,
@@ -91,7 +99,9 @@ font (with its licence file).
 | GET/POST | `/settings` | read / partially update settings (threshold, reminders) |
 | POST | `/work-items/{id}/status` | `{"status": "submitted" \| "pending"}` |
 | POST | `/subjects`, `/work-items`, `/attendance` | manual create/update |
-| POST | `/seed/demo` | seed demo data if the database is empty |
+| POST | `/seed/demo`, `/sync/sample` | local demo mode only |
+| GET | `/portal/enrollment` | linked university and confirmed import status |
+| POST | `/portal/change-university`, `/admin/users/{id}/reset-university` | unlink with `{"confirm":true}` |
 | GET | `/notifications/due` | due reminder notifications |
 | POST | `/sync/sample` | import the built-in sample adapter snapshot |
 | POST | `/portal/scrape` | `{uni_id, portal_url, username, password}` → review of extracted subjects/tasks/attendance; imports nothing. Password used for that one login only, never stored/logged |

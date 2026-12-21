@@ -89,6 +89,49 @@ class FirstRunApiTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read())
 
+    def test_normal_mode_blocks_demo_and_rejects_impossible_threshold(self):
+        health = self.call("GET", "/health")[1]
+        self.assertIs(health["demo"], False)
+        self.assertNotIn("demo_login", health)
+        token = self.call("POST", "/auth/signup", {
+            "email": "user@example.com", "password": "Testing123!"})[1]["token"]
+        for path in ("/seed/demo", "/sync/sample"):
+            self.assertEqual(self.call("POST", path, {}, token)[0], 404)
+        self.assertEqual(self.call("POST", "/settings", {"attendance_threshold": 1}, token)[0], 400)
+
+    def test_university_recovery_and_admin_archive(self):
+        auth = self.server.RequestHandlerClass.auth
+        accounts = auth.ensure_demo_accounts()
+        _, token, _ = auth.login("student@unitrack.local", "Student123!", "local")
+        uid = accounts["user_id"]
+        self.server.RequestHandlerClass.portal_flow.registry.enroll(uid, "typo")
+        change = "/portal/change-university"
+        reset = f"/admin/users/{uid}/reset-university"
+        confirm = {"confirm": True}
+        self.assertEqual(self.call("POST", change, {}, token)[0], 400)
+        self.assertEqual(self.call("POST", change, confirm, token)[0], 200)
+        self.assertTrue(self.service.storage.list_audit("student.university_changed"))
+        def scrape(uni):
+            return self.call("POST", "/portal/scrape", {
+                "uni_id": uni, "portal_url": PORTAL, "username": "student1",
+                "password": FAKE_CREDENTIAL}, token)
+        def accept(uni):
+            rid = scrape(uni)[1]["review"]["review_id"]
+            self.assertEqual(self.call("POST", "/portal/scrape/confirm", {
+                "review_id": rid, "acknowledge_extracted": True}, token)[0], 200)
+        accept("correct")
+        self.assertEqual(scrape("different")[0], 422)
+        self.assertEqual(self.call("POST", change, confirm, token)[0], 409)
+        self.assertEqual(self.call("POST", reset, confirm, token)[0], 403)
+        self.assertEqual(len(self.service.list_subjects(uid)), 3)
+        admin, key, _ = auth.login("admin@unitrack.local", "ChangeMe123!", "local")
+        auth.change_password(admin, "ChangeMe123!", "Testing456!", keep_token=key)
+        self.assertEqual(self.call("POST", reset, confirm, key)[0], 200)
+        self.assertEqual(self.service.storage.list_audit("admin.university_reset")[0]["actor"], admin.id)
+        self.assertFalse(self.service.list_subjects(uid))
+        accept("different")
+        self.assertEqual({s.source for s in self.service.list_subjects(uid)}, {"different"})
+
     def test_fresh_signup_empty_then_fake_portal_import(self):
         # Demo login must not exist on a fresh database.
         status, _ = self.call("POST", "/auth/login", {

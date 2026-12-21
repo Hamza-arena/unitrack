@@ -103,7 +103,8 @@ class Storage:
             else:
                 self._atomic_depth -= 1
                 self._conn.execute("RELEASE unitrack_atomic")
-                self._conn.commit()
+                if self._atomic_depth == 0:
+                    self._conn.commit()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -234,6 +235,16 @@ class Storage:
                 CREATE TABLE IF NOT EXISTS student_enrollments (
                     student_id TEXT PRIMARY KEY, uni_id TEXT NOT NULL,
                     enrolled_at_utc TEXT NOT NULL);
+                CREATE TEMP TABLE IF NOT EXISTS pending_enrollments (
+                    student_id TEXT PRIMARY KEY, uni_id TEXT NOT NULL,
+                    review_id TEXT UNIQUE NOT NULL, version INTEGER,
+                    expires_at_utc TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS portal_origins (
+                    uni_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS portal_archives (
+                    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL,
+                    uni_id TEXT NOT NULL, archived_at_utc TEXT NOT NULL,
+                    data_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, at_utc TEXT NOT NULL,
                     actor TEXT NOT NULL, event TEXT NOT NULL,
@@ -601,6 +612,65 @@ class Storage:
             return cur.rowcount > 0
 
     # -- enrollments ---------------------------------------------------------
+    def begin_review(self, student: str, uni: str, review: str, expires: datetime) -> None:
+        # Pending permissions have the same lifetime as the in-memory reviews.
+        with self.transaction() as conn:
+            conn.execute("INSERT OR REPLACE INTO pending_enrollments "
+                         "(student_id,uni_id,review_id,expires_at_utc) VALUES(?,?,?,?)",
+                         (student, uni, review, _iso(expires)))
+
+    def bind_review(self, student: str, review: str, version: int, expires: datetime) -> None:
+        with self.transaction() as conn:
+            if not conn.execute("UPDATE pending_enrollments SET version=?,expires_at_utc=? "
+                                "WHERE student_id=? AND review_id=?",
+                                (version, _iso(expires), student, review)).rowcount:
+                raise ValidationError("Review superseded. Nothing was imported.")
+
+    def pending_review(self, student: str, uni: str, review: str,
+                       now: datetime, version: int | None = None) -> bool:
+        row = self.read_one("SELECT version FROM pending_enrollments "
+                            "WHERE student_id=? AND uni_id=? AND review_id=? AND expires_at_utc>?",
+                            (student, uni, review, _iso(now)))
+        return row is not None and (version is None or row["version"] == version)
+
+    def discard_review(self, student: str, review: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM pending_enrollments WHERE student_id=? AND review_id=?",
+                         (student, review))
+
+    def portal_origin(self, uni: str) -> str | None:
+        row = self.read_one("SELECT origin FROM portal_origins WHERE uni_id=?", (uni,))
+        return row["origin"] if row else None
+
+    def remember_origin(self, uni: str, origin: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("INSERT OR IGNORE INTO portal_origins VALUES(?,?)", (uni, origin))
+            if self.portal_origin(uni) != origin:
+                raise ValidationError("Different portal origin. Nothing was imported.")
+
+    def has_portal_data(self, student: str, uni: str) -> bool:
+        # Includes successful imports predating two-phase enrollment.
+        return self.last_updated(uni, student) is not None or bool(self.read_one(
+            "SELECT 1 FROM subjects WHERE user_id=? AND source=? LIMIT 1", (student, uni)))
+
+    def reset_enrollment(self, student: str, uni: str, now: datetime) -> None:
+        """Archive this portal's rows before unlinking. Preserve other sources."""
+        with self.atomic(), self.transaction() as conn:
+            if self.has_portal_data(student, uni):
+                rows = {}
+                for table in ("subjects", "work_items", "attendance"):
+                    rows[table] = [dict(r) for r in conn.execute(
+                        f"SELECT * FROM {table} WHERE user_id=? AND source=?", (student, uni))]
+                conn.execute("INSERT INTO portal_archives(user_id,uni_id,archived_at_utc,data_json) "
+                             "VALUES(?,?,?,?)", (student, uni, _iso(now), json.dumps(rows)))
+                conn.execute("DELETE FROM subjects WHERE user_id=? AND source=?", (student, uni))
+                conn.execute("DELETE FROM metadata WHERE key=?",
+                             (f"last_updated_utc:{student}:{uni}",))
+                self.touch_last_updated(now, user_id=student)
+            conn.execute("DELETE FROM student_enrollments WHERE student_id=? AND uni_id=?",
+                         (student, uni))
+            conn.execute("DELETE FROM pending_enrollments WHERE student_id=?", (student,))
+
     def enroll_student(self, student_id: str, uni_id: str, now: datetime) -> None:
         with self.transaction() as conn:
             conn.execute(

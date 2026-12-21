@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from unitrack.generation import DeterministicGenerator
+from unitrack.models import ValidationError
 from unitrack.http_api import make_server
 from unitrack.portal_scraper import (
     CaptchaOtpError,
@@ -233,6 +235,79 @@ def make(fake=None, generator=None, clock=None, **flow_kwargs):
 def scrape(flow, student="s1", user="u1", username="student1"):
     return flow.start_scrape(student, UNI, PORTAL, username,
                              FAKE_CREDENTIAL, user_id=user)
+
+
+class PendingEnrollmentTests(unittest.TestCase):
+    def setUp(self):
+        self.now = NOW
+        self.service, self.registry, self.fake, self.flow = make(clock=lambda: self.now)
+        self.addCleanup(self.service.close)
+        self.db = self.service.storage
+
+    def start(self, uni=UNI, secret=FAKE_CREDENTIAL):
+        return self.flow.start_scrape("alice", uni, PORTAL, "student1", secret)
+
+    def assert_clean(self):
+        self.assertIsNone(self.registry.student_uni("alice"))
+        self.assertFalse(self.db.read_one("SELECT 1 FROM pending_enrollments"))
+        self.assertFalse(self.service.list_subjects("alice"))
+
+    def test_wrong_password_then_correct_name(self):
+        with self.assertRaises(PortalLoginError):
+            self.start("typo", "wrong")
+        self.assert_clean()
+        self.assertEqual(self.start().counts["subjects"], 3)
+        self.assertIsNone(self.registry.student_uni("alice"))
+
+    def test_captcha_then_other_university(self):
+        self.fake.captcha = True
+        with self.assertRaises(CaptchaOtpError):
+            self.start("typo")
+        self.assert_clean()
+        self.fake.captcha = False
+        self.assertEqual(self.start().uni_id, UNI)
+        self.assertTrue(self.registry.is_manual_only("typo"))
+
+    def test_pending_permission_bound_to_actor_university_version_and_review(self):
+        review = self.start()
+        for actor, uni, version, rid in [
+            ("other", UNI, 1, review.review_id), ("alice", "other", 1, review.review_id),
+            ("alice", UNI, 2, review.review_id), ("alice", UNI, 1, None)]:
+            with self.assertRaises(ValidationError):
+                self.registry.confirm(uni, version, actor=actor, review_id=rid,
+                                      acknowledge_extracted=True)
+        with self.assertRaises(ReviewError):
+            self.flow.reject_review(review.review_id, student_id="other")
+        self.flow.reject_review(review.review_id, student_id="alice")
+        self.assert_clean()
+        self.assertEqual(self.start("different").uni_id, "different")
+
+    def test_superseded_and_expired_reviews_cannot_enroll(self):
+        old = self.start()
+        fresh = self.start("different")
+        with self.assertRaises(ReviewError):
+            self.flow.confirm_review(old.review_id, student_id="alice", acknowledge_extracted=True)
+        self.now += timedelta(minutes=30)
+        self.flow.expire_reviews()
+        with self.assertRaises(ReviewError):
+            self.flow.confirm_review(fresh.review_id, student_id="alice", acknowledge_extracted=True)
+        self.assert_clean()
+
+    def test_failure_after_import_rolls_back_activation_and_writes(self):
+        review = self.start()
+        with patch.object(self.registry, "enroll", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                self.flow.confirm_review(review.review_id, student_id="alice", acknowledge_extracted=True)
+        self.assert_clean()
+        self.assertIsNone(self.registry.active_adapter(UNI))
+        self.assertIsNone(self.db.last_updated(user_id="alice"))
+
+    def test_confirmed_university_rejects_mismatched_address_before_login(self):
+        self.flow.confirm_review(self.start().review_id, student_id="alice", acknowledge_extracted=True)
+        count = len(self.fake.requests)
+        with self.assertRaises(PortalScraperError):
+            self.flow.start_scrape("alice", UNI, "https://other.example/login", "student1", FAKE_CREDENTIAL)
+        self.assertEqual(len(self.fake.requests), count)
 
 
 class LoginAndCrawlTests(unittest.TestCase):
