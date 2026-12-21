@@ -1,0 +1,50 @@
+UniTrack — Asal Superior LMS + ERP Connect Checklist (PC par)
+======================================================
+Push baad mein hoga. Ye package PC par lagao, phir app se connect karo.
+
+PEHLE (lazmi)
+1. Dono portal passwords university sites par badal lo (chat mein aaye thay).
+   Naye passwords sirf app ke frontend mein dena, chat mein nahi.
+2. PC par purani UniTrack app chal rahi ho to us terminal mein Ctrl+C.
+3. Package ka code D:\Quest checker mein lagao (backup pehle).
+   Purani unitrack.db delete mat karo, backup folder mein move karo.
+4. App chalao:  python run.py 8766 --lan
+   Terminal khula rakho. Phone aur PC aik hi Wi-Fi par.
+
+APP MEIN CONNECT (pehle LMS, phir ERP)
+5. Phone par UniTrack kholo, apni email se account banao/login karo.
+6. Connect University Portal -> Superior LMS (assignments & quizzes).
+   Username aur NAYA password frontend mein do, Connect dabao.
+7. Review screen par numbers lazmi milao:
+   Expected (22 Dec 2026 inspection): 7 current courses,
+   18 assignments, 18 quizzes.
+   Review ke upar "Review check" wali line bhi yehi numbers degi.
+   Blank due-date wale items warning ke saath left out honge —
+   asal LMS par gin kar confirm karo ke farq sirf unhi ka hai.
+8. Numbers sahi hon tab hi acknowledge karke Confirm karo.
+   Ghalat hon to Reject karo, kuch import nahi hoga.
+9. Phir ERP attendance wala step: alag sign-in, alag review.
+   ERP ID bilkul waisa likho jaisa issue hua hai — UPPERCASE
+   letters matter karte hain, chhota ID login fail kar sakta hai.
+10. ERP review mein SIRF current/past-term courses aayenge jahan
+    classes recorded hain. Spring 2027 wale courses next-year
+    enrollment hain, attendance nahi — wo excluded/hidden rahenge,
+    review ki warning line mein unki tadaad saaf likhi aayegi.
+    Blank conducted/attended = abhi classes recorded nahi;
+    ERP ka default 100% asal attendance nahi mana jayega.
+    Attendance numbers asal ERP se mila kar hi confirm karo.
+
+ERROR AAYE TO
+- Baar baar try mat karo (account lock ho sakta hai).
+- CAPTCHA/OTP/error aaye to ruk jao, password chhupa kar
+  screenshot bhej do. App ghalat data import nahi karegi:
+  session expire ya layout change par saaf error aayega,
+  purana data mehfooz rahega.
+
+YAAD RAKHO
+- App sirf current term (F26 BSAI-4B) ke 7 courses dikhayegi.
+  Purane courses Settings ke "Current courses only" toggle se
+  wapas dekhe ja sakte hain, delete nahi hue.
+- Portal password kahin save nahi hota.
+- Asal LMS par app se pehla test abhi hona hai; simulated
+  Moodle par 7/18/18 exact verify hai (193/193 tests pass).

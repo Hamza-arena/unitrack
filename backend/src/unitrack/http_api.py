@@ -54,6 +54,7 @@ def _settings_dict(settings: UserSettings) -> dict:
         "timezone_name": settings.timezone_name,
         "attendance_warnings_enabled": settings.attendance_warnings_enabled,
         "new_item_alerts_enabled": settings.new_item_alerts_enabled,
+        "current_courses_only": settings.current_courses_only,
     }
 
 

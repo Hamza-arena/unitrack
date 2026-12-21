@@ -178,6 +178,7 @@ class UserSettings:
     timezone_name: str = "Asia/Karachi"
     attendance_warnings_enabled: bool = True
     new_item_alerts_enabled: bool = True
+    current_courses_only: bool = True
 
     def __post_init__(self) -> None:
         threshold_fraction(self.attendance_threshold)

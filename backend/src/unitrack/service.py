@@ -144,6 +144,101 @@ class UniTrackService:
                         user_id: str = LEGACY_USER_ID) -> UserSettings:
         return self.storage.save_settings(settings, user_id)
 
+    def _subject_groups(self, user_id):
+        """Group same-source subjects that are the same course.
+
+        LMS tasks and ERP attendance carry the same course under
+        different external ids; grouping by normalised name/code lets
+        the app show one course row with both, not duplicates.
+        """
+        subjects = self.data.subjects(user_id)
+        parent = {s.id: s.id for s in subjects}
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        by_key = {}
+        for subject in subjects:
+            keys = [(subject.source, "name", subject.name.strip().lower())]
+            if subject.code:
+                keys.append((subject.source, "code",
+                             subject.code.strip().lower()))
+            for key in keys:
+                if key in by_key:
+                    a, b = find(subject.id), find(by_key[key])
+                    if a != b:
+                        parent[b] = a
+                else:
+                    by_key[key] = subject.id
+        groups = {}
+        for subject in subjects:
+            groups.setdefault(find(subject.id), []).append(subject)
+        return list(groups.values())
+
+    def _visible_subjects(self, user_id):
+        subjects = self.data.subjects(user_id)
+        if self.get_settings(user_id).current_courses_only:
+            keys = self.storage.current_course_keys(user_id)
+            if keys:
+                current = [s for s in subjects
+                           if (s.source, s.external_id) in keys]
+                # ERP attendance may carry the same course under a
+                # different external id; match by name/code so the
+                # attendance stays visible with the current courses.
+                names = {s.name.strip().lower() for s in current}
+                codes = {s.code.strip().lower() for s in current if s.code}
+                subjects = [s for s in subjects
+                            if (s.source, s.external_id) in keys
+                            or s.name.strip().lower() in names
+                            or (s.code and s.code.strip().lower() in codes)]
+        # One row per course: prefer the copy carrying attendance,
+        # then the copy carrying tasks.
+        attendance_ids = {r.subject_id for r in self.data.attendance(user_id)
+                          if r.total_classes > 0}
+        work_ids = {i.subject_id for i in self.data.work_items(user_id)}
+        visible_ids = {s.id for s in subjects}
+        canonical = []
+        for group in self._subject_groups(user_id):
+            members = [s for s in group if s.id in visible_ids]
+            if not members:
+                continue
+            members.sort(key=lambda s: (s.id not in attendance_ids,
+                                        s.id not in work_ids,
+                                        s.name.lower()))
+            canonical.append(members[0])
+        return sorted(canonical, key=lambda s: s.name.lower())
+
+    def _visible_subject_ids(self, user_id):
+        """Canonical visible ids plus their duplicate-copy aliases."""
+        canonical = {s.id for s in self._visible_subjects(user_id)}
+        expanded = set(canonical)
+        for group in self._subject_groups(user_id):
+            if any(s.id in canonical for s in group):
+                expanded.update(s.id for s in group)
+        return expanded
+
+    def _subject_alias_map(self, user_id):
+        """Every duplicate-copy subject id -> canonical visible subject."""
+        canonical = {s.id: s for s in self._visible_subjects(user_id)}
+        alias = {}
+        for group in self._subject_groups(user_id):
+            chosen = next((s for s in group if s.id in canonical), None)
+            if chosen is not None:
+                for member in group:
+                    alias[member.id] = canonical[chosen.id]
+        return alias
+
+    def _visible_items(self, user_id):
+        visible = self._visible_subject_ids(user_id)
+        return [i for i in self.data.work_items(user_id)
+                if i.subject_id in visible]
+
+    def _visible_attendance(self, user_id):
+        visible = self._visible_subject_ids(user_id)
+        return [r for r in self.data.attendance(user_id)
+                if r.subject_id in visible]
+
     # -- manual CRUD ------------------------------------------------------
     def manual_subject(self, data: dict, uid: str) -> Subject:
         _allow_fields(data, "name", "code", "teacher", "allow_duplicate")
@@ -209,7 +304,7 @@ class UniTrackService:
         return result
 
     def list_subjects(self, user_id: str = LEGACY_USER_ID) -> list[Subject]:
-        return self.data.subjects(user_id)
+        return self._visible_subjects(user_id)
 
     def set_work_item_status(self, item_id: str, status: str,
                              user_id: str = LEGACY_USER_ID) -> dict:
@@ -259,7 +354,7 @@ class UniTrackService:
         remaining = (deadline - now).total_seconds()
         return {
             "id": item.id,
-            "subject_id": item.subject_id,
+            "subject_id": subject.id if subject else item.subject_id,
             "subject_name": subject.name if subject else item.subject_id,
             "title": item.title,
             "kind": item.kind.value,  # type: ignore[union-attr]
@@ -280,27 +375,35 @@ class UniTrackService:
         """All work items, nearest deadline first (pending/missed/submitted)."""
         now_utc = require_aware(now, "now") if now else self.now()
         settings = self.get_settings(user_id)
-        subjects = {s.id: s for s in self.data.subjects(user_id)}
-        items = self.data.work_items(user_id)
+        subjects = self._subject_alias_map(user_id)
+        items = self._visible_items(user_id)
         if not include_submitted:
             items = [i for i in items if effective_status(i, now_utc) is not WorkStatus.SUBMITTED]
         return [self._item_view(i, subjects, now_utc, settings) for i in items]
 
     def attendance_report(self, user_id: str = LEGACY_USER_ID) -> list[dict]:
         settings = self.get_settings(user_id)
-        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        subjects = self._subject_alias_map(user_id)
         report = []
-        for record in self.data.attendance(user_id):
+        seen_canonical = set()
+        records = sorted(self._visible_attendance(user_id),
+                         key=lambda r: -r.total_classes)
+        for record in records:
+            subject = subjects.get(record.subject_id)
+            canonical_id = subject.id if subject else record.subject_id
+            if canonical_id in seen_canonical:
+                continue
+            seen_canonical.add(canonical_id)
             summary = summarise_attendance(record, settings)
             row = summary.to_dict()
-            subject = subjects.get(record.subject_id)
+            row["subject_id"] = canonical_id
             row["subject_name"] = subject.name if subject else record.subject_id
             row["source"] = record.source
             row["updated_at"] = record.updated_at.isoformat() if record.updated_at else None  # type: ignore[union-attr]
             report.append(row)
         # Subjects with no attendance yet still appear, as Unknown.
         known = {row["subject_id"] for row in report}
-        for subject in subjects.values():
+        for subject in {s.id: s for s in subjects.values()}.values():
             if subject.id not in known:
                 empty = AttendanceRecord(subject_id=subject.id, total_classes=0, present_classes=0)
                 row = summarise_attendance(empty, settings).to_dict()
@@ -320,8 +423,8 @@ class UniTrackService:
         """
         now_utc = require_aware(now, "now") if now else self.now()
         settings = self.get_settings(user_id)
-        subjects = {s.id: s for s in self.data.subjects(user_id)}
-        items = self.data.work_items(user_id)
+        subjects = self._subject_alias_map(user_id)
+        items = self._visible_items(user_id)
 
         local_now = now_utc.astimezone(settings.timezone)
         today = local_now.date()
@@ -364,12 +467,12 @@ class UniTrackService:
                           user_id: str = LEGACY_USER_ID) -> list[Notification]:
         now_utc = require_aware(now, "now") if now else self.now()
         settings = self.get_settings(user_id)
-        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        subjects = self._subject_alias_map(user_id)
         sent = self.storage.sent_notification_keys(user_id)
-        items = self.data.work_items(user_id)
+        items = self._visible_items(user_id)
         notifications = due_deadline_notifications(items, subjects, settings, now_utc, sent)
         notifications += attendance_notifications(
-            self.data.attendance(user_id), subjects, settings, now_utc, sent)
+            self._visible_attendance(user_id), subjects, settings, now_utc, sent)
         if new_items is None and settings.new_item_alerts_enabled:
             queued = self.storage.queued_item_ids(user_id)
             new_items = [i for i in items if i.id in queued

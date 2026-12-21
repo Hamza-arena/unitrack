@@ -352,6 +352,19 @@ class PortalIdentityTests(unittest.TestCase):
         self.flow.confirm_review(review.review_id, student_id=review.student_id,
                                  acknowledge_extracted=True)
 
+    def test_empty_fields_give_clear_errors_not_invalid_uni_id(self):
+        base={"uni_name":"Superior University","uni_id":"superior-university",
+              "portal_url":PORTAL,"username":"student1","password":FAKE_CREDENTIAL}
+        for field,msg in (("username","username"),("password","password"),
+                          ("portal_url","portal link")):
+            with self.assertRaises(PortalScraperError) as ctx:
+                self.flow.start_from_form("alice",dict(base,**{field:""}))
+            self.assertIn(msg,str(ctx.exception))
+            self.assertNotIn("invalid uni_id",str(ctx.exception))
+        with self.assertRaises(PortalScraperError) as ctx:
+            self.flow.start_from_form("alice",dict(base,uni_name="",uni_id=""))
+        self.assertIn("university name",str(ctx.exception))
+
     def test_spelling_default_port_and_query_do_not_fork_adapter(self):
         first = self.review("Fake School", "https://PORTAL.fake-uni.example:443/login?lang=en")
         self.confirm(first)

@@ -74,6 +74,10 @@ from .generation import (
 )
 from .models import ValidationError
 from .manual_import import parse_upload
+from .moodle_lms import ADAPTER_VERSION as MOODLE_ADAPTER_VERSION
+from .moodle_lms import extract_sesskey, fetch_moodle_snapshot
+from .erp_odoo import ADAPTER_VERSION as ERP_ADAPTER_VERSION
+from .erp_odoo import fetch_erp_snapshot
 from .parser_config import ParserConfig, run_parser_config, table_roles
 from .portal_parsers import AdapterLayoutError
 from .registry import (AdapterRegistry, PAIRED_PORTALS, institution_id,
@@ -154,7 +158,7 @@ class PortalResponse:
 @runtime_checkable
 class PortalTransport(Protocol):
     def request(self, method: str, url: str, *,
-                data: Optional[dict[str, str]] = None,
+                data=None,
                 headers: Optional[dict[str, str]] = None) -> PortalResponse:
         ...
 
@@ -178,7 +182,7 @@ class UrllibTransport:
         )
 
     def request(self, method: str, url: str, *,
-                data: Optional[dict[str, str]] = None,
+                data=None,
                 headers: Optional[dict[str, str]] = None) -> PortalResponse:
         body = None
         all_headers = {
@@ -188,8 +192,12 @@ class UrllibTransport:
         if headers:
             all_headers.update(headers)
         if data is not None:
-            body = urllib.parse.urlencode(data).encode("utf-8")
-            all_headers["Content-Type"] = "application/x-www-form-urlencoded"
+            if isinstance(data, (str, bytes)):
+                body = data.encode("utf-8") if isinstance(data, str) else data
+                all_headers.setdefault("Content-Type", "application/json")
+            else:
+                body = urllib.parse.urlencode(data).encode("utf-8")
+                all_headers["Content-Type"] = "application/x-www-form-urlencoded"
         request = urllib.request.Request(
             url, data=body, headers=all_headers, method=method)
         try:
@@ -439,7 +447,7 @@ class PortalSession:
         return "; ".join(pairs) if pairs else None
 
     def request(self, method: str, url: str,
-                data: Optional[dict[str, str]] = None) -> PortalResponse:
+                data=None, content_type: Optional[str] = None) -> PortalResponse:
         """One logical request, following same-origin redirects only."""
         current_url, current_method, current_data = url, method, data
         for _hop in range(self.max_redirects + 1):
@@ -448,6 +456,8 @@ class PortalSession:
                     "the portal tried to send UniTrack to a different "
                     "website; stopped for safety, nothing was imported.")
             headers = {}
+            if content_type:
+                headers["Content-Type"] = content_type
             cookie = self._cookie_header(current_url)
             if cookie:
                 headers["Cookie"] = cookie
@@ -604,6 +614,7 @@ class ScrapeReview:
     expires_at: Optional[datetime] = None
     portal_origin: str = ""
     manual: bool = False
+    builtin_adapter: bool = False  # hand-written adapter (e.g. Moodle)
 
     @property
     def counts(self) -> dict[str, int]:
@@ -691,9 +702,23 @@ class PortalScraperFlow:
     # -- public API ---------------------------------------------------------
     def start_from_form(self, student: str, data: dict) -> ScrapeReview:
         """Resolve the user-supplied URL before granting any adapter permissions."""
-        for field in ("portal_url", "username", "password"):
-            if not isinstance(data.get(field), str):
-                raise PortalScraperError("Please complete all portal fields.")
+        labels = {"portal_url": "portal link", "username": "portal username / email",
+                  "password": "portal password"}
+        for field, label in labels.items():
+            if not isinstance(data.get(field), str) or not data[field].strip():
+                raise PortalScraperError(f"Enter your {label}.")
+        # Older/newer frontends may send uni_name and/or uni_id. Validate the
+        # human name when present so an empty ID can never reach the registry;
+        # adapter identity still comes from the verified portal origin below.
+        supplied_id = data.get("uni_id") or data.get("uni_name")
+        if supplied_id is not None:
+            if not isinstance(supplied_id, str) or not supplied_id.strip():
+                raise PortalScraperError("Enter your university name.")
+            try:
+                normalise_uni_id(supplied_id)
+            except Exception:
+                raise PortalScraperError(
+                    "Enter your university name using letters or numbers.") from None
         url = _validate_portal_url(data["portal_url"])
         origin = _origin_key(url)
         db = self.service.storage
@@ -768,6 +793,28 @@ class PortalScraperFlow:
         try:
             landing = self._login(session, url, username.strip(),
                                   portal_secret, uni_id, student_id, review_id)
+            campus = PAIRED_PORTALS.get(uni_id)
+            if (campus and campus.category == "work"
+                    and "lms.superior.edu.pk" in url
+                    and extract_sesskey(landing.body)):
+                return self._moodle_review(
+                    session, landing_body=landing.body, landing_url=landing.url,
+                    student_id=student_id, uni_id=uni_id, user_id=user_id,
+                    timezone_name=timezone_name, review_id=review_id)
+            if (campus and campus.category == "attendance"
+                    and "erp.superior.edu.pk" in url):
+                try:
+                    return self._erp_review(
+                        session, landing_url=landing.url,
+                        student_id=student_id, uni_id=uni_id,
+                        user_id=user_id, timezone_name=timezone_name,
+                        review_id=review_id)
+                except PortalLayoutError as exc:
+                    # Attendance page missing/unrecognised: fall back to
+                    # the generic crawl (same validation + review gate)
+                    # rather than importing nothing on a layout variant.
+                    if "attendance page" not in str(exc):
+                        raise
             crawl = self._crawl(session, landing)
         finally:
             session.close()
@@ -798,6 +845,70 @@ class PortalScraperFlow:
              "reused_existing": review.reused_existing,
              "regenerated": review.regenerated,
              "pages_crawled": len(review.pages_crawled),
+             **review.counts})
+        return review
+
+    def _moodle_review(self, session, *, landing_body, landing_url,
+                       student_id, uni_id, user_id, timezone_name,
+                       review_id) -> ScrapeReview:
+        """Superior LMS: hand-written Moodle adapter, same review flow."""
+        try:
+            result = fetch_moodle_snapshot(
+                session, landing_body=landing_body, source=uni_id,
+                now=self.clock())
+        except ValueError as exc:
+            raise PortalLayoutError(str(exc)) from exc
+        if not result.snapshot.work_items:
+            raise PortalLayoutError(
+                "logged in to the LMS and read the current-term courses, "
+                "but no assignments/quizzes with due dates were found. "
+                "Nothing was imported.")
+        now = self.clock()
+        review = ScrapeReview(
+            review_id=review_id, uni_id=uni_id, student_id=student_id,
+            adapter_version=MOODLE_ADAPTER_VERSION, reused_existing=True,
+            regenerated=False, landing_path=_display_path(landing_url),
+            pages_crawled=result.pages_crawled, snapshot=result.snapshot,
+            validation=None, warnings=result.warnings, created_at=now,
+            timezone_name=timezone_name, user_id=user_id,
+            expires_at=now + self.review_ttl, builtin_adapter=True)
+        self.service.storage.audit(
+            now, student_id, "portal_scrape_review_ready",
+            {"uni_id": uni_id, "adapter_version": review.adapter_version,
+             "builtin_adapter": True, "pages_crawled": len(review.pages_crawled),
+             **review.counts})
+        return review
+
+    def _erp_review(self, session, *, landing_url,
+                    student_id, uni_id, user_id, timezone_name,
+                    review_id) -> ScrapeReview:
+        """Superior ERP: hand-written Odoo adapter, same review flow.
+
+        Future-term enrollment (e.g. Spring 2027) is excluded inside
+        the adapter; only current/past-term recorded attendance is
+        reviewed.  Zero recorded rows is an honest review, not an
+        error: the student sees future courses were hidden and that
+        no current classes are recorded yet.
+        """
+        try:
+            result = fetch_erp_snapshot(
+                session, source=uni_id, now=self.clock())
+        except ValueError as exc:
+            raise PortalLayoutError(str(exc)) from exc
+        now = self.clock()
+        review = ScrapeReview(
+            review_id=review_id, uni_id=uni_id, student_id=student_id,
+            adapter_version=ERP_ADAPTER_VERSION, reused_existing=True,
+            regenerated=False, landing_path=_display_path(landing_url),
+            pages_crawled=result.pages_crawled, snapshot=result.snapshot,
+            validation=None, warnings=result.warnings, created_at=now,
+            timezone_name=timezone_name, user_id=user_id,
+            expires_at=now + self.review_ttl, builtin_adapter=True)
+        self.service.storage.audit(
+            now, student_id, "portal_scrape_review_ready",
+            {"uni_id": uni_id, "adapter_version": review.adapter_version,
+             "builtin_adapter": True, "pages_crawled": len(review.pages_crawled),
+             "future_excluded": result.future_excluded,
              **review.counts})
         return review
 
@@ -849,7 +960,7 @@ class PortalScraperFlow:
                                          self.clock(), review.adapter_version)):
             raise ReviewError("Enrollment changed. Nothing was imported.")
         db.remember_origin(review.uni_id, review.portal_origin)
-        if review.adapter_version:
+        if review.adapter_version and not review.builtin_adapter:
             record = self.registry.latest(review.uni_id)
             if record is None or record.version != review.adapter_version:
                 raise ReviewError(
@@ -873,6 +984,15 @@ class PortalScraperFlow:
             snapshot = replace(snapshot, source=school)
         result = self.service.import_snapshot(
             snapshot, now=self.clock(), user_id=review.user_id)
+        campus = PAIRED_PORTALS.get(review.uni_id)
+        if review.builtin_adapter and (campus is None or campus.category == "work"):
+            # App shows only current-term courses everywhere; older
+            # subjects stay stored but hidden until setting turned off.
+            # The ERP attendance import must not replace the LMS
+            # current-course list with its recorded subset.
+            db.set_current_courses(
+                review.user_id, snapshot.source,
+                [s.external_id for s in snapshot.subjects])
         if review.uni_id in PAIRED_PORTALS:
             db.touch_last_updated(self.clock(), source=review.uni_id, user_id=review.user_id)
         if not self.registry.student_uni(student_id):
@@ -891,7 +1011,7 @@ class PortalScraperFlow:
         if review.manual:
             self._discard(review)
             return
-        record = self.registry.latest(review.uni_id)
+        record = None if review.builtin_adapter else self.registry.latest(review.uni_id)
         if (record is not None
                 and record.version == review.adapter_version
                 and record.status == "pending_confirmation"):

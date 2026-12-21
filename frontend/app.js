@@ -88,6 +88,7 @@ let enrolled = {present:0,total:0};
 const recomputeEnrolled = () => { enrolled = courses.reduce((sum,c)=>({present:sum.present+c.present,total:sum.total+c.total}),{present:0,total:0}); };
 recomputeEnrolled();
 const percentage = ({present,total}) => total ? +(present/total*100).toFixed(1) : 0;
+const pctLabel = c => c.total ? `${percentage(c)}%` : 'No classes recorded';
 let limit = 75;
 const clampLimit = value => Math.min(99,Math.max(1,Math.round(value)||75));
 // Mirrors backend calculator.py exactly: Short below the limit; Warning
@@ -117,7 +118,7 @@ function left(date) {
   return `${Math.floor(minutes/60)}h ${minutes%60}m left`;
 }
 const pages = {overview:'Overview',tasks:'Tasks',attendance:'Attendance',calendar:'Calendar',settings:'Settings',portal:'Portal'};
-const prefs = {day:true,hours:true,newTask:true,warning:true,motion:true};
+const prefs = {day:true,hours:true,newTask:true,warning:true,motion:true,currentOnly:true};
 let view='signup', filter='All', group='Pending', period='Week', selected=today(), unreadCount=0;
 let authToken = sessionStorage.getItem('unitrack-token') || '';
 let currentUser = null;
@@ -144,7 +145,7 @@ function superiorSetup(){
   if(enrollment.university && enrollment.university!=='superior-university-pk') return '';
   return `<section class="card review-subjects">
     <h2>Superior University</h2>
-    <p>Review ERP and LMS separately. Each sign-in uses its own password. Live imports are unverified.</p>
+    <p>Review ERP and LMS separately. Each sign-in uses its own password. ERP shows current/past-term recorded attendance only — future-term enrollment (e.g. Spring 2027) stays hidden. Live imports are unverified.</p>
     ${Object.entries(superiorPortals).map(([id,p])=>
       menuItem('choose-portal',id,id==='erp'?'attendance':'tasks',p.label,
         importedPortal(p.url)?'Imported · Review again':new URL(p.url).host)).join('')}
@@ -264,7 +265,7 @@ function overview(){
         ${attendanceSummary()}
         <div class="summary-head"><h3>By subject</h3><small>Minimum ${limit}%</small></div>
         <div class="breakdown">${courses.length?courses.map((c,i)=>`<button class="summary-line ${statusClass(standing(c).status)}" data-cmd="course" data-id="${i}">
-          <span>${esc(c.name)}</span>${progress(c)}<b>${percentage(c)}%</b>${tag(standing(c).status)}</button>`).join(''):empty('No subjects yet — connect your university portal.')}</div>
+          <span>${esc(c.name)}</span>${progress(c)}<b>${pctLabel(c)}</b>${tag(standing(c).status)}</button>`).join(''):empty('No subjects yet — connect your university portal.')}</div>
       </section>
       <section class="card focus">${focusPanel()}</section>
     </div>`;
@@ -314,7 +315,7 @@ function attendancePage(){
     <div class="two-cols attendance-page">
       <div class="card course-list"><div class="section-head"><h2>Subject breakdown</h2><button class="link" data-go="settings">Edit limit ${icon('settings',16)}</button></div>
       ${courses.map((c,i)=>`<button data-cmd="course" data-id="${i}" class="course-row ${statusClass(standing(c).status)}">
-          <span>${courseIcon(c)}<strong>${esc(c.name)}</strong>${tag(standing(c).status)}<b>${percentage(c)}%</b></span>
+          <span>${courseIcon(c)}<strong>${esc(c.name)}</strong>${tag(standing(c).status)}<b>${pctLabel(c)}</b></span>
           ${progress(c)}
           <span><small>${c.present} present · ${c.total-c.present} absent · ${c.total} total</small><small>${standing(c).advice}</small></span></button>`).join('')}
       </div>
@@ -352,6 +353,7 @@ function calendarPage(){
     </section><section class="card"><h2>${dateId(selected)===dateId(today())?'Today’s plan':'Agenda · '+shortDate(selected)}</h2><p>${fullDate(selected)}</p>${agenda(selected)}</section></div>`;
 }
 const toggles = [
+  ['currentOnly','Current courses only','Show only this term\'s courses everywhere. Older courses stay stored but hidden.'],
   ['day','1 day before','See deadlines in the next 24 hours.'],
   ['hours','3 hours before','Show a second reminder for urgent work.'],
   ['newTask','New assignments & quizzes','Show new coursework in Notifications.'],
@@ -362,8 +364,8 @@ const profileHtml = () => `<div class="profile">${avatar}<div><h2>${esc(currentU
 function settingsPage(){
   return `${pageTitle('Settings','Reminders, attendance limit and display preferences.','')}
     <div class="two-cols"><section class="card settings">
-      <h2>Reminders</h2>
-      ${toggles.map(([key,name,detail],i)=>`${i===4?'<h2>Display</h2>':''}
+      <h2>Courses</h2>
+      ${toggles.map(([key,name,detail],i)=>`${i===1?'<h2>Reminders</h2>':''}${i===5?'<h2>Display</h2>':''}
       <label class="setting"><span><strong>${name}</strong><small>${detail}</small></span>
       <input type="checkbox" role="switch" data-toggle="${key}" ${prefs[key]?'checked':''}></label>`).join('')}
       <h2>Attendance</h2>
@@ -482,7 +484,7 @@ function portalPage(){
     <form id="portal-form">
       <label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="e.g. Superior University Lahore" autocomplete="organization"></label>
       <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>
-      <label>Portal username / email<input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Portal username / email<input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false">${selectedPortal&&selectedPortal.label.startsWith('ERP')?'<small class="hint">Enter your ERP ID exactly as issued — uppercase letters matter.</small>':''}</label>
       <label>Portal password<input name="password" type="password" required autocomplete="off"></label>
       ${portalErrorHtml()}
       ${portalProgressHtml()}
@@ -944,7 +946,7 @@ const commands = {
   },
   course(id){
     const c=courses[id];
-    modal(c.name,`<div class="detail">${courseIcon(c)}<div><strong>${percentage(c)}% attendance</strong>
+    modal(c.name,`<div class="detail">${courseIcon(c)}<div><strong>${c.total?percentage(c)+'% attendance':'No classes recorded yet'}</strong>
       <small>${c.total-c.present} absent · ${c.total} total</small></div>${tag(standing(c).status)}</div>${calculator(+id)}`);
   },
   prev(){selected=new Date(selected.getFullYear(),selected.getMonth()-1,1);render();},
@@ -1037,9 +1039,10 @@ document.addEventListener('change',e=>{
     api('/settings',{method:'POST',body:JSON.stringify({
       reminder_offsets_seconds:offsets,
       attendance_warnings_enabled:prefs.warning,
-      new_item_alerts_enabled:prefs.newTask})})
-      .then(refreshUnread)
-      .catch(()=>notify('Could not save reminder settings to the backend.'));
+      new_item_alerts_enabled:prefs.newTask,
+      current_courses_only:prefs.currentOnly})})
+      .then(async()=>{await loadFromBackend();render();refreshUnread();})
+      .catch(()=>notify('Could not save settings to the backend.'));
   }
 });
 document.addEventListener('submit',e=>{
@@ -1156,6 +1159,8 @@ async function loadFromBackend(){
       prefs.warning=settings.attendance_warnings_enabled;
     if(typeof settings.new_item_alerts_enabled==='boolean')
       prefs.newTask=settings.new_item_alerts_enabled;
+    if(typeof settings.current_courses_only==='boolean')
+      prefs.currentOnly=settings.current_courses_only;
     dataSource='backend';
     lastUpdate=new Date();
     return true;
@@ -1225,7 +1230,11 @@ document.addEventListener('submit',async e=>{
     const data=Object.fromEntries(new FormData(e.target).entries());
     portalForm={uni_name:data.uni_name||'',portal_url:data.portal_url||''};
     const owner=currentUser;
-    delete data.uni_name;
+    data.uni_id=(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    if(!data.uni_id||!data.portal_url?.trim()||!data.username?.trim()||!data.password){
+      portalError=!data.uni_id?'Enter your university name.':!data.portal_url?.trim()?'Enter the portal link.':!data.username?.trim()?'Enter your portal username / email.':'Enter your portal password.';
+      portalErrorCode=''; render(); return;
+    }
     portalBusy=true; portalError=''; portalErrorCode=''; portalStep=0; render();
     const stepTimer=setInterval(()=>{ if(portalStep<2){portalStep++; if(view==='portal'&&!portalReview) render();} },6000);
     try{

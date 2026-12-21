@@ -17,6 +17,9 @@ class PortalFrontendTests(unittest.TestCase):
 
     def test_origin_from_server_and_password_cleared(self):
         self.assertNotIn('name="uni_id"', APP)
+        self.assertIn('data.uni_id=', APP)
+        self.assertIn('Enter your portal username / email.', APP)
+        self.assertIn('Enter your portal password.', APP)
         self.assertIn("new URL(r.portal_origin).host", APP)
         self.assertIn("data.password=''", APP)
         self.assertNotIn("localStorage.setItem('unitrack-portal", APP)

@@ -69,3 +69,15 @@ an approved storage and backup plan, a fresh database, demo mode off and
 operator credentials outside version control. The Android project is a
 debug WebView wrapper. Release signing, a hosted origin, app updates and
 push delivery have not been verified.
+
+## ERP adapter (simulated, 22 December 2026)
+
+A hand-written Odoo attendance adapter now reads `/student/attendance`
+after the normal login session. Future-term enrollment cards (for
+example Spring 2027 seen in December 2026) are excluded/hidden and
+their detail pages are not fetched; only current/past-term courses
+with recorded conducted/attended classes enter the review. Blank
+conducted/attended is "no classes recorded yet", never the ERP's
+default 100%. This is verified on simulated pages matching the
+inspected structure only; the first real ERP sign-in in the app is
+still Hamza's, with review numbers compared before confirming.

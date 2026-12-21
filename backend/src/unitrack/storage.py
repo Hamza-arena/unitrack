@@ -253,6 +253,10 @@ class Storage:
                     expires_at_utc TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS portal_origins (
                     uni_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS current_courses (
+                    user_id TEXT NOT NULL, source TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    PRIMARY KEY (user_id, source, external_id));
                 CREATE TABLE IF NOT EXISTS portal_archives (
                     id INTEGER PRIMARY KEY, user_id TEXT NOT NULL,
                     uni_id TEXT NOT NULL, archived_at_utc TEXT NOT NULL,
@@ -508,6 +512,7 @@ class Storage:
             "timezone_name": settings.timezone_name,
             "attendance_warnings_enabled": settings.attendance_warnings_enabled,
             "new_item_alerts_enabled": settings.new_item_alerts_enabled,
+            "current_courses_only": settings.current_courses_only,
         }
         with self.transaction() as conn:
             conn.execute(
@@ -525,6 +530,18 @@ class Storage:
         data = json.loads(row["payload_json"])
         data["reminder_offsets_seconds"] = tuple(data.get("reminder_offsets_seconds", ()))
         return UserSettings(**data)
+
+    def set_current_courses(self, user_id, source, external_ids):
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM current_courses WHERE user_id=? AND source=?", (user_id, source))
+            conn.executemany(
+                "INSERT OR IGNORE INTO current_courses VALUES(?,?,?)",
+                [(user_id, source, e) for e in external_ids])
+
+    def current_course_keys(self, user_id):
+        return {(r[0], r[1]) for r in self._conn.execute(
+            "SELECT source, external_id FROM current_courses WHERE user_id=?",
+            (user_id,))}
 
     # -- personal calendar ------------------------------------------------
     def list_events(self, uid: str) -> list[dict]:
