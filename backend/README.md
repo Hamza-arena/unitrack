@@ -50,20 +50,24 @@ PYTHONPATH=src python3 -m unitrack serve unitrack.db 8765
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-HTTP endpoints (local only, **no auth** — do not expose publicly):
-`GET /health /dashboard /assignments /attendance /subjects /settings
-/notifications/due`, `POST /subjects /work-items /work-items/{id}/status
-/attendance /settings /seed/demo /sync/sample`. `POST /settings` is a
-partial update merged over current settings. `serve` seeds demo data on an
-empty database and serves the frontend directory same-origin when present
-(`serve [db] [port] [frontend-dir]`); other GET paths fall through to
-static files inside that directory only.
+HTTP endpoints (Bearer token required except `/health`, `/auth/signup`,
+`/auth/login` and static files): auth (`/auth/signup|login|logout|me|
+change-password`), student data (`GET /dashboard /assignments /attendance
+/subjects /settings /notifications/due`, `POST /subjects /work-items
+/work-items/{id}/status /attendance /settings /seed/demo /sync/sample`),
+admin (`GET /admin/users /admin/users/{id}/data /admin/audit`,
+`POST /admin/users/{id}/disable|enable`). Every student-data query is
+scoped to the token's user. `serve` seeds demo accounts
+(`student@unitrack.local`/`Student123!`,
+`admin@unitrack.local`/`ChangeMe123!` with forced password change) plus
+demo data for the demo student, and serves the frontend same-origin.
+Local/LAN only until HTTPS is in front.
 
 ## How Flutter connects later
 
 Two clean options, same contract:
 
-1. **HTTP**: host this backend (after adding auth) and call the JSON
+1. **HTTP**: host this backend behind HTTPS and call the JSON
    endpoints above; schedule local notifications from
    `GET /notifications/due` and report them sent so dedupe holds.
 2. **On-device**: port the pure modules (`calculator`, `notifications`,
@@ -75,14 +79,19 @@ Two clean options, same contract:
 - No real LMS/ERP is connected yet. Whether an official API exists, whether
   Moodle web services are enabled, and whether automated access is allowed
   are **unknown** and must be checked with the university first.
-- No credentials are stored or handled here. No CAPTCHA/OTP bypass exists or
-  will be added; if login needs CAPTCHA/OTP, the user logs in themselves.
+- UniTrack account passwords are stored only as PBKDF2 hashes and session
+  tokens only as SHA-256 hashes. A university portal password is handled
+  only in memory for the single login the student asked for — never stored
+  or logged — and only sent to that portal's own HTTPS origin. No
+  CAPTCHA/OTP bypass exists or will be added; if login needs CAPTCHA/OTP,
+  auto-sync stops and the user logs in themselves (manual import).
 - Scraping, if ever permitted, will break when the LMS/ERP pages change;
   that is why the adapter boundary exists — only the adapter changes.
 - The 75% threshold is a default setting, not a verified university rule.
 - Deadlines must be timezone-aware; naive datetimes are rejected on purpose
   so a deadline can never silently shift by hours.
-- The HTTP server has no authentication and is for local development only.
+- The HTTP server has email auth + admin, but is local/LAN only until
+  HTTPS is in front and demo accounts are removed/changed.
 
 ## Layout
 
@@ -91,7 +100,9 @@ src/unitrack/
   models.py         domain models + validation
   calculator.py     chutti maths, Safe/Warning/Short, status transitions
   notifications.py  pure due-notification computation
-  storage.py        SQLite layer
+  storage.py        SQLite layer + migrations (schema v3, per-user)
+  repositories.py   database pipeline: account/session/student-data SQL
+  auth.py           signup/login, PBKDF2, tokens, lockout, admin rules
   adapters.py       LMS/ERP adapter interface + sample adapter
   portal_parsers.py two fake-layout parsers proving the adapter boundary
   service.py        UniTrackService (dashboard, import diff, sync)
@@ -121,7 +132,31 @@ tests/test_unitrack.py
   session handle from secure storage (never a password), retry with
   exponential backoff, schedule logic, failures keep old data and old
   `last_updated`.
-- **Security** — no credential columns in the DB schema (tested),
+- **Portal scraper** (`portal_scraper.py`) — the student-facing flow: enter
+  portal username/email + password once → stdlib `urllib` login (in-memory
+  cookie jar, login-form discovery incl. hidden CSRF fields, same-origin
+  only, plain-HTTP portals refused except localhost, private-IP portal
+  URLs refused) → capture the logged-in landing page → bounded polite
+  crawl of relevant same-origin pages once each (default 25 pages, depth
+  2, injectable delay, HTTP 429 stops immediately) → collect
+  subjects/tasks/attendance into a canonical bundle → parser config
+  generated **once per university** via the registry/generation pipeline
+  and reused by same-university students → validation gate → **review
+  before import** (nothing imports until the student confirms the numbers;
+  reviews expire after 30 minutes). CAPTCHA/OTP at login stops everything,
+  records the university `manual_only`, and the password is not even
+  submitted to a challenged form. A layout fingerprint change marks the
+  adapter stale, regenerates it, and requires re-confirmation; a layout
+  mismatch that makes assignments/attendance unrecognisable is a clear
+  error importing nothing, old dashboard kept. The portal password exists
+  only as a local variable during the login call — never stored, logged,
+  audited or echoed (tested by scanning the DB file, audit log, adapter
+  config and review JSON). HTTP: `POST /portal/scrape`,
+  `/portal/scrape/confirm`, `/portal/scrape/reject` (app login required,
+  10-second per-student scrape cooldown). Tested against an injected fake
+  portal plus the real `urllib` transport against a localhost fake portal;
+  no real university has been connected yet.
+- **Security** — only password/token *hashes* in the DB (tested),
   credential keys in configs rejected, cross-university sync refused,
   audit log for enrollment/generation/confirmation/stale/sync.
 - **New-university demo** — `examples/portal_c.html` is a fake university

@@ -24,17 +24,28 @@ class FullstackApiTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.token = None
+        status, auth = self.call("POST", "/auth/signup",
+                                 {"email": "hamza@example.com",
+                                  "password": "Password123",
+                                  "display_name": "Hamza"})
+        assert status == 201, auth
+        self.token = auth["token"]
+        self.user_id = auth["user"]["id"]
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
         self.service.close()
 
-    def call(self, method, path, payload=None):
+    def call(self, method, path, payload=None, token=None):
         data = json.dumps(payload).encode() if payload is not None else None
+        headers = {"Content-Type": "application/json"}
+        use = token if token is not None else getattr(self, "token", None)
+        if use:
+            headers["Authorization"] = "Bearer " + use
         req = urllib.request.Request(
-            self.base + path, data=data, method=method,
-            headers={"Content-Type": "application/json"})
+            self.base + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
                 body = response.read()
@@ -82,7 +93,7 @@ class FullstackApiTests(unittest.TestCase):
         self.assertEqual(len(assignments["items"]), 9)
 
     def test_work_item_status_roundtrip_and_validation(self):
-        seed_demo(self.service)
+        seed_demo(self.service, self.user_id)
         status, view = self.call(
             "POST", "/work-items/seed-task-0/status", {"status": "submitted"})
         self.assertEqual(status, 200)
@@ -139,7 +150,7 @@ class FullstackApiTests(unittest.TestCase):
         self.assertEqual(status, 404)
 
     def test_dashboard_counts_after_seed(self):
-        seed_demo(self.service)
+        seed_demo(self.service, self.user_id)
         _, dashboard = self.call("GET", "/dashboard")
         self.assertEqual(dashboard["counts"],
                          {"pending": 5, "submitted": 3, "missed": 1})

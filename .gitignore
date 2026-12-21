@@ -23,3 +23,13 @@ unitrack.db
 Thumbs.db
 .vscode/
 .idea/
+
+# Local QA screenshots
+preview/
+
+# Mobile build tooling / artifacts (APK is shared as a file, not committed)
+mobile-tools/
+android/build/
+android/debug.keystore
+*.apk
+*.idsig

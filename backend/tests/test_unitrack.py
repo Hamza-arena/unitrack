@@ -324,14 +324,23 @@ class HttpApiTests(unittest.TestCase):
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
+            token = {}
+
             def call(method, path, payload=None):
                 data = json.dumps(payload).encode() if payload is not None else None
+                headers = {"Content-Type": "application/json"}
+                if token.get("value"):
+                    headers["Authorization"] = "Bearer " + token["value"]
                 req = urllib.request.Request(base + path, data=data, method=method,
-                                             headers={"Content-Type": "application/json"})
+                                             headers=headers)
                 with urllib.request.urlopen(req, timeout=5) as response:
                     return response.status, json.loads(response.read())
 
             self.assertEqual(call("GET", "/health")[1]["ok"], True)
+            _, auth = call("POST", "/auth/signup",
+                           {"email": "student@example.com",
+                            "password": "Password123", "display_name": "Student"})
+            token["value"] = auth["token"]
             status, _ = call("POST", "/subjects", {"id": "cs", "name": "Data Structures"})
             self.assertEqual(status, 201)
             status, _ = call("POST", "/attendance",

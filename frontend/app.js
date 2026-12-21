@@ -1,3 +1,44 @@
+
+// ---- Live motion (existing style, reduced-motion respected) ----
+(() => {
+  const style = document.createElement('style');
+  style.textContent = `
+    button{transition:transform .16s ease,background-color .16s ease,color .16s ease,box-shadow .16s ease}
+    button:active{transform:scale(.97)}
+    .card{transition:transform .22s ease,box-shadow .22s ease}
+    @media(hover:hover){.card:hover{transform:translateY(-2px);box-shadow:0 14px 34px #123e3614}
+      .task-row:hover,.menu-item:hover,.summary-line:hover{transform:translateX(3px)}}
+    .task-row,.menu-item,.summary-line,.course-row{transition:transform .18s ease,background-color .18s ease}
+    #screen>*{animation:ut-enter .3s ease both}
+    #screen>.grid>*,#screen>.two-cols>*{animation:ut-enter .34s ease both}
+    #screen>.grid>*:nth-child(2),#screen>.two-cols>*:nth-child(2){animation-delay:.05s}
+    #screen>.grid>*:nth-child(3){animation-delay:.1s}
+    #screen>.grid>*:nth-child(4){animation-delay:.15s}
+    #screen>.grid>*:nth-child(5){animation-delay:.2s}
+    @keyframes ut-enter{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+    .login.card{animation:ut-enter .38s ease both}
+    .login form label,.login .primary{animation:ut-enter .34s ease both}
+    .login form label:nth-of-type(2){animation-delay:.06s}
+    .login form label:nth-of-type(3){animation-delay:.12s}
+    input:not([type=checkbox]),select{transition:border-color .16s ease,box-shadow .16s ease}
+    input:not([type=checkbox]):focus,select:focus{outline:none;border-color:var(--green,#079478);box-shadow:0 0 0 3px #07947826}
+    .primary[disabled]{opacity:.65;pointer-events:none}
+    .primary.loading:after{content:'';width:15px;height:15px;border-radius:50%;flex:none;
+      border:2px solid #ffffff55;border-top-color:#fff;animation:ut-spin .7s linear infinite}
+    @keyframes ut-spin{to{transform:rotate(1turn)}}
+    .track i{transition:width .6s ease}
+    .ring .sweep{transition:stroke-dasharray .7s ease}
+    .bars i{transition:height .5s ease}
+    #toast{transition:opacity .25s ease,transform .25s ease}
+    dialog[open]{animation:ut-enter .22s ease both}
+    .auth-error{color:#b83b33;font-weight:620;min-height:20px}
+    @media(prefers-reduced-motion:reduce){
+      *,*:before,*:after{animation:none!important;transition:none!important}
+    }
+    body.still *,body.still *:before,body.still *:after{animation:none!important;transition:none!important}
+  `;
+  document.head.append(style);
+})();
 const $ = selector => document.querySelector(selector);
 const paths = {
   overview:'<rect x="3" y="3" width="7.2" height="7.2" rx="2"/><rect x="13.8" y="3" width="7.2" height="7.2" rx="2"/><rect x="3" y="13.8" width="7.2" height="7.2" rx="2"/><rect x="13.8" y="13.8" width="7.2" height="7.2" rx="2"/>',
@@ -23,7 +64,10 @@ const paths = {
   cap:'<path d="m2 9 10-5 10 5-10 5zM6 12v5q6 5 12 0v-5m4-3v7"/>',
   chart:'<path d="M3 3v18h18M7 15l4-5 4 3 6-8"/>',
   alert:'<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 10v4m0 3v.2"/>',
-  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/>'
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/>',
+  sun:'<circle cx="12" cy="12" r="4.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.5 4.5l2 2m11 11 2 2m0-15-2 2m-11 11-2 2"/>',
+  moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+  link:'<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'
 };
 const icon = (name,size=20) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
   stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
@@ -39,13 +83,7 @@ const today = () => daysAfter(new Date(),0);
 const relative = date => dateId(date)===dateId(today())?'Today':dateId(date)===dateId(daysAfter(today(),1))?'Tomorrow':shortDate(date);
 const start = new Date();
 let lastUpdate = start;
-let courses = [
-  {name:'Database Systems', code:'CS 301', icon:'db', hue:'violet', present:18,total:20},
-  {name:'Data Structures', code:'CS 204', icon:'code', hue:'blue', present:19,total:22},
-  {name:'Calculus II', code:'MA 202', icon:'math', hue:'orange', present:14,total:18},
-  {name:'Software Engineering', code:'CS 310', icon:'layers', hue:'pink', present:21,total:22},
-  {name:'Operating Systems', code:'CS 303', icon:'cpu', hue:'green', present:14,total:20}
-];
+let courses = [];
 let enrolled = {present:0,total:0};
 const recomputeEnrolled = () => { enrolled = courses.reduce((sum,c)=>({present:sum.present+c.present,total:sum.total+c.total}),{present:0,total:0}); };
 recomputeEnrolled();
@@ -66,25 +104,7 @@ function standing({present,total}) {
   return {status,advice,number,needed};
 }
 const statusClass = status => status==='Unknown' ? 'warning' : status.toLowerCase();
-// Sample deadlines follow the local day. No portal or credential access.
-function deadline(days,hour,minute=0) {
-  const date = daysAfter(start,days);
-  date.setHours(hour,minute,59,999);
-  return date;
-}
-const late = deadline(0,23,59);
-const soon = new Date(Math.min(start.getTime()+((3*60+25)*60000),start.getTime()+(late-start)*.56));
-let tasks = [
-  [0,'ER Diagram Design','Assignment',soon],
-  [1,'Trees & Graphs','Quiz',late],
-  [2,'Integration Techniques','Assignment',deadline(1,16)],
-  [3,'Agile Methodologies','Quiz',deadline(2,11,30)],
-  [4,'Process Scheduling','Assignment',deadline(4,20)],
-  [3,'Requirements Analysis','Assignment',deadline(-1,19),true],
-  [0,'Relational Algebra','Quiz',deadline(-2,16),true],
-  [2,'Series & Sequences','Quiz',deadline(-4,11)],
-  [1,'Linked Lists','Assignment',deadline(-5,10),true]
-].map(([course,title,type,due,done=false],id)=>({course:courses[course],id,title,type,due,done}));
+let tasks = [];
 const state = t => t.done?'Submitted':t.missed||t.due < new Date()?'Missed':'Pending';
 const findTask = id => tasks.find(t=>String(t.id)===String(id));
 const pending = () => tasks.filter(t=>state(t)==='Pending').sort((a,b)=>a.due-b.due);
@@ -93,11 +113,43 @@ const dueToday = () => pending().filter(t=>dateId(t.due)===dateId(today()));
 function left(date) {
   const minutes = Math.max(1,Math.ceil((date-Date.now())/60000));
   if(minutes>=1440) return `${Math.floor(minutes/1440)}d ${Math.floor(minutes/60)%24}h left`;
-  return `${minutes>=60?Math.floor(minutes/60)+'h ':''}${minutes%60}m left`;
+  if(minutes<60){const secs=Math.max(0,Math.ceil((date-Date.now())/1000));return `${Math.floor(secs/60)}m ${pad(secs%60)}s left`;}
+  return `${Math.floor(minutes/60)}h ${minutes%60}m left`;
 }
-const pages = {overview:'Overview',tasks:'Tasks',attendance:'Attendance',calendar:'Calendar',settings:'Settings'};
+const pages = {overview:'Overview',tasks:'Tasks',attendance:'Attendance',calendar:'Calendar',settings:'Settings',portal:'Portal'};
 const prefs = {day:true,hours:true,newTask:true,warning:true,motion:true};
-let view='overview', filter='All', group='Pending', period='Week', selected=today(), read=false;
+let view='signup', filter='All', group='Pending', period='Week', selected=today(), read=false;
+let authToken = sessionStorage.getItem('unitrack-token') || '';
+let currentUser = null;
+let authError = '';
+let adminData = null;
+const adminSearch = {q:'',role:'',status:'',sort:'newest',limit:10,offset:0,total:0};
+let adminSearchTimer = null;
+let portalReview = null;
+let portalError = '';
+let portalBusy = false;
+let portalStep = 0;
+let portalErrorCode = '';
+let portalForm = {uni_name:'',uni_id:'',portal_url:'',username:''};
+const PORTAL_STEPS = ['Logging in to your portal','Reading subjects, tasks and attendance','Preparing your review'];
+const PORTAL_ERRORS = {
+  captcha_or_otp:['CAPTCHA / OTP stop','Your portal asked for a CAPTCHA or OTP, so UniTrack stopped — it never bypasses that. Import manually for this university instead.'],
+  portal_login_failed:['Login failed','The portal did not accept that username / password. Check them and try again. Nothing was imported.'],
+  portal_layout_changed:['Portal layout changed','UniTrack could not understand the portal pages, so nothing was imported and your old dashboard is safe. Try again — a fresh adapter will be generated.'],
+  portal_validation_failed:['Numbers did not validate','The data read from the portal did not pass checks, so nothing was imported.'],
+  portal_rate_limited:['Portal asked to slow down','Wait a few minutes and try again. Nothing was imported.'],
+  review_not_usable:['Review expired','That review can no longer be used. Connect again to get a fresh review.'],
+};
+function portalErrorHtml(){
+  if(!portalError) return '';
+  const [title,help] = PORTAL_ERRORS[portalErrorCode] || ['Could not connect', portalError];
+  return `<div class="portal-alert" role="alert"><strong>${esc(title)}</strong><p>${esc(help)}</p>${portalErrorCode&&PORTAL_ERRORS[portalErrorCode]?`<small>${esc(portalError)}</small>`:''}</div>`;
+}
+function portalProgressHtml(){
+  if(!portalBusy) return '';
+  return `<div class="portal-progress" role="status" aria-live="polite"><div class="portal-bar"><span></span></div><ol>${PORTAL_STEPS.map((t,i)=>`<li class="${i<portalStep?'done':i===portalStep?'active':''}">${i<portalStep?'✓ ':''}${esc(t)}${i===portalStep?'…':''}</li>`).join('')}</ol><small>Keep this screen open. Your password is used for this one login only and is never saved.</small></div>`;
+}
+const firstName = () => (currentUser?.display_name || 'Student').split(' ')[0];
 let seconds=25*60, finish=0, duration=25, focusCourse=0;
 let noticesEnabled = () => prefs.day||prefs.hours||prefs.newTask||prefs.warning;
 const brand = `<img src="assets/mark.svg" alt="" width="39" height="39">UniTrack`;
@@ -110,14 +162,14 @@ function nav(mobile) {
 function header(){
   $('#header').innerHTML=`<div class="wrap bar"><button class="brand" data-go="overview">${brand}</button>
     <nav aria-label="Main">${nav(false)}</nav>
-    <div class="actions">${control('search','Search','search')}${control('inbox','Notifications','bell',!read&&noticesEnabled()?'unread':'')}
+    <div class="actions">${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon')}${control('search','Search','search')}${control('inbox','Notifications','bell',!read&&noticesEnabled()?'unread':'')}
       <button class="account" data-cmd="profile" aria-label="Profile and settings">${avatar}${icon('down',16)}</button>
     </div></div>`;
   $('#dock').innerHTML=nav(true);
 }
 const titleLink = (name,to,copy='View all') => `<div class="section-head"><h2>${name}</h2><button class="link" data-go="${to}">${copy} ${icon('arrow',17)}</button></div>`;
-let dataSource = 'demo';
-const refresh = () => `<button class="updated" data-cmd="sync" title="${dataSource==='backend'?'Refresh from backend':'Backend unreachable — showing demo data'}">${icon('refresh',15)} Last updated ${time(lastUpdate)} · ${dataSource==='backend'?'Backend':'Demo data'}</button>`;
+let dataSource = 'backend';
+const refresh = () => `<button class="updated" data-cmd="sync" title="Refresh from backend">${icon('refresh',15)} Last updated ${time(lastUpdate)} · Backend</button>`;
 const pageTitle = (title,caption,actions=refresh()) => `<div class="page-head"><div><h1>${title}</h1><p>${caption}</p></div>${actions}</div>`;
 function courseIcon(c){
   return `<span class="course-icon ${c.hue}">${icon(c.icon,23)}</span>`;
@@ -181,9 +233,9 @@ function overview(){
     <div class="art">${campus()}</div>
     <div class="welcome">
       <div class="date">${icon('calendar',17)} ${fullDate(today())}</div>
-      <h1>Good ${greeting}, Hamza!<svg class="rays" viewBox="0 0 37 37" aria-hidden="true"><path d="m5 16 2-12m7 16 12-11m-7 20 13-2" fill="none" stroke="#f3ad34" stroke-width="4.5" stroke-linecap="round"/></svg></h1>
-      <p>You have <b>${count} ${count===1?'task':'tasks'} due today</b> and <b>${upcoming().length} this week</b>.</p>
-      <div class="hero-actions"><button class="primary" data-cmd="plan">Today's plan ${icon('arrow',17)}</button>${refresh()}</div>
+      <h1>Good ${greeting}, ${esc(firstName())}!<svg class="rays" viewBox="0 0 37 37" aria-hidden="true"><path d="m5 16 2-12m7 16 12-11m-7 20 13-2" fill="none" stroke="#f3ad34" stroke-width="4.5" stroke-linecap="round"/></svg></h1>
+      ${courses.length||tasks.length?`<p>You have <b>${count} ${count===1?'task':'tasks'} due today</b> and <b>${upcoming().length} this week</b>.</p>`:`<p>Your account is ready. Connect your university portal to bring in your real subjects, assignments and attendance.</p>`}
+      <div class="hero-actions">${courses.length||tasks.length?`<button class="primary" data-cmd="plan">Today's plan ${icon('arrow',17)}</button>`:''}<button class="primary" data-go="portal">${icon('link',16)} Connect University Portal</button>${refresh()}</div>
     </div></section>
     <div class="grid">
       ${priorityAlert()}
@@ -191,21 +243,11 @@ function overview(){
       <section class="card summary">${titleLink('Attendance','attendance','View details')}
         ${attendanceSummary()}
         <div class="summary-head"><h3>By subject</h3><small>Minimum ${limit}%</small></div>
-        <div class="breakdown">${courses.map((c,i)=>`<button class="summary-line ${statusClass(standing(c).status)}" data-cmd="course" data-id="${i}">
-          <span>${esc(c.name)}</span>${progress(c)}<b>${percentage(c)}%</b>${tag(standing(c).status)}</button>`).join('')}</div>
+        <div class="breakdown">${courses.length?courses.map((c,i)=>`<button class="summary-line ${statusClass(standing(c).status)}" data-cmd="course" data-id="${i}">
+          <span>${esc(c.name)}</span>${progress(c)}<b>${percentage(c)}%</b>${tag(standing(c).status)}</button>`).join(''):empty('No subjects yet — connect your university portal.')}</div>
       </section>
-      <section class="card activity" id="activity">${activity()}</section>
       <section class="card focus">${focusPanel()}</section>
     </div>`;
-}
-function activity(){
-  const weekly = period==='Week';
-  const values = weekly?[1.5,3,2.25,1,3.75,2,2.5]:[12,18,14,16];
-  const labels = weekly?values.map((_,i)=>fmt(daysAfter(today(),i-6),{weekday:'short'})):['Week 1','Week 2','Week 3','Week 4'];
-  const total = values.reduce((sum,n)=>sum+n,0);
-  return `<div class="section-head"><h2>Study activity</h2>${chips([['Week','Week'],['Month','Month']],period,'period')}</div>
-    <div class="total"><strong>${total}h</strong> in the last ${weekly?'7 days':'4 weeks'}</div>
-    <div class="bars">${values.map((n,i)=>`<div style="--size:${n/(weekly?4:20)*100}%"><span>${n}h</span><i></i><small>${labels[i]}</small></div>`).join('')}</div>`;
 }
 function focusPanel(){
   return `<div class="section-head"><h2>Focus timer</h2>${icon('timer',23)}</div>
@@ -260,11 +302,7 @@ function attendancePage(){
       <section class="card">${calculator()}</section></aside>
     </div>`;
 }
-const events = [
- {name:'Data Structures',detail:'Lecture · Room B-204',date:deadline(0,9)},
- {name:'Database Systems',detail:'Lab · Room C-102',date:deadline(0,13,30)},
- {name:'Software Engineering',detail:'Lecture · Room A-105',date:deadline(1,10)}
-];
+const events = [];
 function agenda(day){
   const items = [...events,...tasks.map(t=>({name:t.title,date:t.due,detail:t.type+' · '+state(t),task:t}))];
   return `<div class="agenda">${items.filter(e=>dateId(day)===dateId(e.date)).sort((a,b)=>a.date-b.date).map(e=>{
@@ -296,9 +334,9 @@ const toggles = [
   ['warning','Attendance alerts','Flag subjects within 5 points of the minimum or below it.'],
   ['motion','Motion effects','Animate the campus, charts and page transitions.']
 ];
-const profile = `<div class="profile">${avatar}<div><h2>Hamza Khan</h2><p>BS Computer Science · Semester 5</p></div></div>`;
+const profileHtml = () => `<div class="profile">${avatar}<div><h2>${esc(currentUser?.display_name||'Student')}</h2><p>${esc(currentUser?.email||'Your UniTrack account')}${currentUser?.role==='admin'?' · Admin':''}</p></div></div>`;
 function settingsPage(){
-  return `${pageTitle('Settings','These preferences apply to this demo session.','')}
+  return `${pageTitle('Settings','Reminders, attendance limit and display preferences.','')}
     <div class="two-cols"><section class="card settings">
       <h2>Reminders</h2>
       ${toggles.map(([key,name,detail],i)=>`${i===4?'<h2>Display</h2>':''}
@@ -307,20 +345,161 @@ function settingsPage(){
       <h2>Attendance</h2>
       <form id="limit-form"><label>Minimum attendance (%)<input type="number" min="1" max="99" value="${limit}" required></label>
         <button class="primary">Save limit</button></form>
-    </section><aside><section class="card">${profile}
-      <p class="demo-note">${dataSource==='backend'?'Connected to the local UniTrack backend. Attendance, tasks and the limit are saved there. Lecture events and study activity are still sample data. Reminders appear in the app only.':'Backend unreachable — this preview uses sample LMS and ERP data. Changes reset when you reload. Reminders appear in the app only.'}</p>
-      ${refresh()}<button class="logout" data-go="login">${icon('logout')} Log out</button>
+    </section><aside><section class="card">${profileHtml()}
+<p class="demo-note">Connected to your UniTrack account. Attendance, tasks and the limit are saved in the backend. Reminders appear in the app only.</p>
+      ${refresh()}
+      <button class="link wide" data-go="portal">${icon('link',16)} Connect university portal</button>
+      ${currentUser?.role==='admin'?`<button class="link wide" data-go="admin">Admin portal ${icon('arrow',16)}</button>`:''}
+      <button class="logout" data-cmd="logout">${icon('logout')} Log out</button>
     </section></aside></div>`;
 }
-function loginPage(){
+function authCard(title, caption, formId, fields, submitLabel, footer){
   return `<section class="login card">
     <div class="art">${campus()}</div>
     <div class="brand">${brand}</div>
-    <h1>Welcome back</h1><p>Sign in with your demo student account.</p>
-    ${profile}<button class="primary" data-go="overview">Sign in as Hamza ${icon('arrow',18)}</button>
-    <small>Sample data only. No password required.</small>
+    <h1>${title}</h1><p>${caption}</p>
+    <form id="${formId}">
+      ${fields}
+      <p class="auth-error" role="alert">${esc(authError)}</p>
+      <button class="primary" type="submit">${submitLabel} ${icon('arrow',18)}</button>
+    </form>
+    ${footer}
     </section>`;
 }
+const authField = (label,name,type,attrs='') =>
+  `<label>${label}<input name="${name}" type="${type}" required ${attrs}></label>`;
+function loginPage(){
+  return authCard('Welcome back','Sign in with your UniTrack email account.','login-form',
+    authField('Email','email','email','autocomplete="email" placeholder="you@example.com"')+
+    authField('Password','password','password','autocomplete="current-password" placeholder="Your password"'),
+    'Sign in',
+    `<button class="link wide" data-go="signup">New here? Create account ${icon('arrow',16)}</button>
+     <small>Use the email and password you created for UniTrack.</small>`);
+}
+function signupPage(){
+  return authCard('Create your account','Use your own email. Next, connect your university portal with its link, ID and password.','signup-form',
+    authField('Name','display_name','text','autocomplete="name" placeholder="Your name" maxlength="80"')+
+    authField('Email','email','email','autocomplete="email" placeholder="you@example.com"')+
+    authField('Password','password','password','autocomplete="new-password" minlength="8" placeholder="At least 8 characters"'),
+    'Create account & connect portal',
+    `<button class="link wide" data-go="login">Already have an account? Sign in ${icon('arrow',16)}</button>`);
+}
+function changePasswordPage(){
+  return authCard('Change password','Set a new password before using UniTrack.','change-password-form',
+    authField('Current password','current_password','password','autocomplete="current-password"')+
+    authField('New password','new_password','password','autocomplete="new-password" minlength="8" placeholder="At least 8 characters"'),
+    'Change password','<small>Other signed-in sessions will be signed out.</small>');
+}
+function adminAccountsList(){
+  const users = adminData?.users || [];
+  const searching = adminSearch.q||adminSearch.role||adminSearch.status;
+  if(!users.length) return empty(searching?'No accounts match your search.':'No accounts yet.');
+  return users.map((u,i)=>`<div class="menu-item" style="animation:enter .28s ease-out both;animation-delay:${i*35}ms;flex-wrap:wrap">${icon(u.role==='admin'?'settings':'cap')}
+          <span style="min-width:170px"><strong>${esc(u.display_name)}</strong>
+          <small>${esc(u.email)} · ${esc(u.role)} · ${u.data.subjects} subjects · ${u.data.work_items} tasks</small></span>
+          <span style="flex:none;white-space:nowrap" class="tag ${u.status==='active'?'safe':'short'}">${u.status==='active'?'Active':'Disabled'}</span>
+          ${u.id===currentUser?.id?'':`<button class="link" data-cmd="${u.status==='active'?'admin-disable':'admin-enable'}" data-id="${esc(u.id)}">${u.status==='active'?'Disable':'Enable'}</button>`}
+        </div>`).join('');
+}
+function adminPager(){
+  const {total,limit,offset} = adminSearch;
+  if(total<=limit) return '';
+  const from = offset+1, to = Math.min(offset+limit,total);
+  return `<div class="buttons" style="justify-content:space-between;margin-top:14px">
+    <button class="link" data-cmd="admin-prev" ${offset===0?'disabled':''}>${icon('arrow',15)} Previous</button>
+    <small>Showing ${from}–${to} of ${total}</small>
+    <button class="link" data-cmd="admin-next" ${to>=total?'disabled':''}>Next ${icon('arrow',15)}</button></div>`;
+}
+function adminPage(){
+  const audit = adminData?.audit || [];
+  const s = adminSearch;
+  const option = (value,label,current)=>`<option value="${value}" ${value===current?'selected':''}>${label}</option>`;
+  return `${pageTitle('Admin portal','All accounts, their data counts and the audit log.',
+      `<button class="updated" data-cmd="admin-refresh">${icon('refresh',15)} Refresh</button>`)}
+    <div class="two-cols">
+      <section class="card"><h2 id="admin-accounts-title">Accounts (${s.total})</h2>
+        <div style="display:grid;gap:10px;margin:14px 0 6px">
+          <input id="admin-q" type="search" aria-label="Search accounts by email or name"
+            placeholder="Search by email or name…" value="${esc(s.q)}" autocomplete="off">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px">
+            <select id="admin-role" aria-label="Filter by role">
+              ${option('','All roles',s.role)}${option('user','Students',s.role)}${option('admin','Admins',s.role)}
+            </select>
+            <select id="admin-status" aria-label="Filter by status">
+              ${option('','All status',s.status)}${option('active','Active',s.status)}${option('disabled','Disabled',s.status)}
+            </select>
+            <select id="admin-sort" aria-label="Sort accounts">
+              ${option('newest','Newest first',s.sort)}${option('email','Email A–Z',s.sort)}${option('name','Name A–Z',s.sort)}${option('data','Most data',s.sort)}
+            </select>
+          </div>
+          <button class="link" data-cmd="admin-clear" style="justify-self:start">Clear search ${icon('close',14)}</button>
+        </div>
+        <div id="admin-accounts">${adminAccountsList()}</div>
+        <div id="admin-pager">${adminPager()}</div>
+      </section>
+      <section class="card"><h2>Audit log</h2>
+        ${audit.slice(0,20).map(a=>`<div class="menu-item">${icon('info')}
+          <span><strong>${esc(a.event)}</strong>
+          <small>${esc(a.at_utc)} · ${esc(a.actor)}</small></span></div>`).join('')
+          ||empty('No audit entries yet.')}
+      </section>
+    </div>`;
+}
+
+function portalPage(){
+  const r = portalReview;
+  const form = `<section class="card"><h2>Connect your university portal</h2>
+    <p>Enter your portal details once. UniTrack logs in, reads your subjects, tasks and attendance, and shows a review before importing anything.</p>
+    <form id="portal-form">
+      <label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="e.g. Superior University Lahore" autocomplete="organization"></label>
+      <label>University ID <small>(auto — same for every student of this university)</small><input name="uni_id" value="${esc(portalForm.uni_id)}" placeholder="superior-university-lahore" autocomplete="off"></label>
+      <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>
+      <label>Portal username / email<input name="username" value="${esc(portalForm.username)}" required autocomplete="username"></label>
+      <label>Portal password<input name="password" type="password" required autocomplete="current-password"></label>
+      ${portalErrorHtml()}
+      ${portalProgressHtml()}
+      <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy?'Reading your portal…':'Connect & preview'} ${icon('arrow',17)}</button>
+    </form>
+    <button class="link wide" data-go="overview" type="button">Skip for now — open empty dashboard ${icon('arrow',16)}</button>
+    <small class="hint">Your portal password is never saved — it is used for this one login only. If your portal shows a CAPTCHA or OTP, UniTrack stops and you can import manually instead.</small>
+  </section>`;
+  if(!r) return `<section class="portal-hero"><h1>University portal</h1>
+    <p>One login, and your LMS assignments plus ERP attendance land here — reviewed by you before anything is saved.</p></section>${form}`;
+  const subjName = id => (r.subjects.find(s=>s.external_id===id)||{}).name || id;
+  return `<section class="portal-hero"><h1>Review before import</h1>
+    <p>Check these numbers against your portal. Nothing is saved until you confirm.</p>
+    <div class="badge-line">
+      <span class="tag safe">Adapter v${esc(r.adapter_version)}</span>
+      ${r.regenerated?'<span class="tag warning">Design change detected — adapter regenerated</span>':''}
+      ${r.reused_existing?'<span class="tag safe">Existing adapter reused</span>':''}
+      <span class="tag pending">${esc((r.pages_crawled||[]).length)} pages read</span>
+    </div></section>
+  <div class="stat-tiles">
+    <div class="stat-tile"><strong>${r.counts.subjects}</strong><small>Subjects</small></div>
+    <div class="stat-tile"><strong>${r.counts.work_items}</strong><small>Tasks & quizzes</small></div>
+    <div class="stat-tile"><strong>${r.counts.attendance}</strong><small>Attendance rows</small></div>
+  </div>
+  ${(r.warnings||[]).map(w=>`<p class="demo-note">${icon('alert',16)} ${esc(w)}</p>`).join('')}
+  <div class="two-cols">
+    <section class="card"><h2>Tasks found</h2><div class="review-list">
+      ${r.work_items.map(i=>`<div class="menu-item">${icon('tasks')}<span><strong>${esc(i.title)}</strong>
+        <small>${esc(subjName(i.subject_external_id))} · ${esc(i.kind)} · ${esc(i.status)} · due ${esc(String(i.deadline_local||i.deadline).slice(0,16).replace('T',' '))}</small></span></div>`).join('')||empty('No tasks found.')}
+    </div></section>
+    <section class="card"><h2>Attendance found</h2><div class="review-list">
+      ${r.attendance.map(a=>{const pct=a.total_classes?Math.round(a.present_classes/a.total_classes*1000)/10:0;
+        return `<div class="menu-item">${icon('attendance')}<span><strong>${esc(subjName(a.subject_external_id))}</strong>
+        <small>${a.present_classes} present · ${a.absent_classes} absent · ${a.total_classes} total</small></span>
+        <span class="tag ${pct>=limit?'safe':'short'}">${pct}%</span></div>`;}).join('')||empty('No attendance found.')}
+    </div>
+    <label class="ack"><input type="checkbox" id="portal-ack"><span>I checked these subjects, tasks and attendance against my portal.</span></label>
+    <div class="review-actions">
+      ${portalErrorHtml()}
+      <button class="primary wide" data-cmd="portal-confirm" ${portalBusy?'disabled':''}>${icon('check',17)} ${portalBusy?'Importing…':'Confirm import'}</button>
+      <button class="link wide" data-cmd="portal-reject" ${portalBusy?'disabled':''}>Numbers look wrong — discard</button>
+    </div></section>
+  </div>`;
+}
+
 const sheet=$('#sheet');
 function modal(title,content){
   sheet.innerHTML=`<div class="section-head"><h2 id="sheet-title">${esc(title)}</h2>${control('close','Close','close')}</div>${content}`;
@@ -333,9 +512,9 @@ function taskDetails(t){
     ${courseIcon(t.course)}<div><strong>${esc(t.course.name)}</strong><small>${esc(t.type)} · ${esc(t.course.code||'')}</small></div>${tag(status)}</div>
     <div class="note"><strong>${fullDate(t.due)}</strong>
     <p>Due at ${time(t.due)}${status==='Pending'?` · <span data-due="${esc(t.id)}">${left(t.due)}</span>`:''}</p></div>
-    <p>${esc(t.description||['Draw an ER diagram for a library. Include keys and label the relationships.','Review binary trees, traversals and graph search.','Complete problems 1–10 from the integration worksheet.','Review sprint planning and team roles.','Compare round robin and shortest job first.'][t.id]||'Review this activity in your course history.')}</p>
+    <p>${esc(t.description||'Imported from your university portal.')}</p>
     ${status==='Missed'?'':`<button class="primary wide" data-cmd="submit-task" data-id="${esc(t.id)}">${icon(t.done?'refresh':'check',18)} ${t.done?'Undo submission':'Mark as submitted'}</button>`}
-    <small class="hint">${dataSource==='backend'?'Saved in UniTrack only. This does not send work to your LMS.':'Demo only. This does not send work to your LMS.'}</small>`);
+    <small class="hint">Saved in UniTrack only. This does not send work to your LMS.</small>`);
 }
 function notifications(){
   const list = [];
@@ -371,18 +550,39 @@ function notify(msg){
   clearTimeout(toastTimeout);
   toastTimeout=setTimeout(()=>$('#toast').classList.remove('show'),2300);
 }
+function skeleton(){
+  $('#screen').className='wrap page-in';
+  $('#screen').innerHTML='<div class="skeleton" aria-label="Loading"><div class="sk sk-hero"></div><div class="sk sk-row"></div><div class="sk sk-row"></div></div>';
+}
+function animateRings(){
+  if(!prefs.motion||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  document.querySelectorAll('.ring strong').forEach(el=>{
+    const target=parseFloat(el.textContent)||0, t0=performance.now();
+    const step=now=>{const k=Math.min(1,(now-t0)/850);
+      el.innerHTML=(target*(1-Math.pow(1-k,3))).toFixed(1).replace(/\.0$/,'')+'<span>%</span>';
+      if(k<1) requestAnimationFrame(step);};
+    requestAnimationFrame(step);
+  });
+}
 function render(){
-  const views = {overview,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,login:loginPage};
-  document.body.classList.toggle('signed-out',view==='login');
-  document.title = `UniTrack · ${pages[view]||'Sign in'}`;
+  const views = {overview,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,portal:portalPage,login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
+  document.body.classList.toggle('signed-out',['login','signup','change-password'].includes(view));
+  document.title = `UniTrack · ${pages[view]||(view==='admin'?'Admin portal':'Sign in')}`;
   header();
-  $('#screen').className='wrap '+view;
+  $('#screen').className='wrap page-in '+view;
   $('#screen').innerHTML=views[view]();
+  animateRings();
 }
 function navigate(page){
+  const publicPages=['login','signup'];
+  if(!currentUser && !publicPages.includes(page)) page='login';
+  if(currentUser?.must_change_password && page!=='change-password') page='change-password';
+  if(page==='admin' && currentUser?.role!=='admin') page='overview';
+  authError='';
   sheet.close();
   $('#toast').classList.remove('show');
   if(page==='login') { finish=0; seconds=duration*60; }
+  if(page==='admin') loadAdmin();
   if(page==='calendar') selected=today();
   filter='All';
   group='Pending';
@@ -431,9 +631,63 @@ function tick(){
   if(expired) render();
 }
 const commands = {
-  profile(){
-    modal('Account',profile+menuItem('page','settings','settings','Settings','Reminders, attendance and display')+menuItem('page','login','logout','Log out'));
+  theme(){
+    const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+    document.documentElement.dataset.theme=next;
+    try{localStorage.setItem('unitrack-theme',next);}catch{}
+    header(); notify(next==='dark'?'Dark mode on.':'Light mode on.');
   },
+  async 'portal-confirm'(){
+    if(!portalReview) return;
+    if(!$('#portal-ack')?.checked){ notify('Please tick the check box after verifying the numbers.'); return; }
+    portalBusy=true; render();
+    try{
+      await api('/portal/scrape/confirm',{method:'POST',body:JSON.stringify(
+        {review_id:portalReview.review_id,acknowledge_extracted:true})});
+      portalReview=null; portalError=''; portalErrorCode='';
+      await loadFromBackend();
+      notify('Portal data imported.');
+      navigate('overview');
+    }catch(error){ portalError=error.message; portalErrorCode=error.code||''; }
+    portalBusy=false; if(view==='portal') render();
+  },
+  async 'portal-reject'(){
+    if(!portalReview) return;
+    try{ await api('/portal/scrape/reject',{method:'POST',
+      body:JSON.stringify({review_id:portalReview.review_id})}); }catch{}
+    portalReview=null; portalError=''; portalErrorCode='';
+    render(); notify('Review discarded — nothing imported.');
+  },
+  profile(){
+    modal('Account',profileHtml()+menuItem('page','settings','settings','Settings','Reminders, attendance and display')
+      +menuItem('page','portal','link','University portal','Connect and import your data')
+      +(currentUser?.role==='admin'?menuItem('page','admin','settings','Admin portal','Accounts and audit log'):'')
+      +menuItem('logout','','logout','Log out'));
+  },
+  async logout(){
+    try{ await api('/auth/logout',{method:'POST',body:'{}'}); }catch{}
+    authToken=''; currentUser=null; adminData=null;
+    Object.assign(adminSearch,{q:'',role:'',status:'',sort:'newest',offset:0,total:0});
+    sessionStorage.removeItem('unitrack-token');
+    courses=[]; tasks=[]; recomputeEnrolled(); portalReview=null;
+    navigate('login');
+    notify('Signed out.');
+  },
+  async 'admin-refresh'(){ await loadAdmin(); render(); },
+  async 'admin-clear'(){
+    Object.assign(adminSearch,{q:'',role:'',status:'',sort:'newest',offset:0});
+    await loadAdmin(); render();
+  },
+  async 'admin-prev'(){
+    adminSearch.offset = Math.max(0,adminSearch.offset-adminSearch.limit);
+    await loadAdmin(true);
+  },
+  async 'admin-next'(){
+    adminSearch.offset += adminSearch.limit;
+    await loadAdmin(true);
+  },
+  async 'admin-disable'(id){ await adminSetStatus(id,'disable'); },
+  async 'admin-enable'(id){ await adminSetStatus(id,'enable'); },
   page:navigate,
   close:()=>sheet.close(),
   plan(){
@@ -453,11 +707,10 @@ const commands = {
     render();
     notify(ok?'Updated from backend at '+time(lastUpdate)
       :dataSource==='backend'?'Could not reach the backend — showing last loaded data.'
-      :'Backend unreachable — showing demo data.');
+      :'Backend unreachable — no data was changed.');
   },
   filter(id){filter=id; $('#work').innerHTML=workList();},
   group(id){group=id;filter='All';render();},
-  period(id){period=id;$('#activity').innerHTML=activity();},
   task:id=>{const t=findTask(id); if(t) taskDetails(t);},
   async 'submit-task'(id){
     const task=findTask(id);
@@ -469,7 +722,7 @@ const commands = {
     sheet.close();
     render();
     if(dataSource!=='backend'){
-      notify(target?'Marked as submitted in this demo.':'Submission undone.');
+      notify('Backend unreachable — change not saved.'); task.done=!target; render();
       return;
     }
     try{
@@ -523,12 +776,19 @@ sheet.addEventListener('click',e=>{
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) sheet.close();
 });
 document.addEventListener('keydown',e=>{
-  if(view!=='login'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
+  if(currentUser&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
     e.preventDefault();
     commands.search();
   }
 });
 document.addEventListener('input',e=>{
+  if(e.target.id==='admin-q'){
+    adminSearch.q = e.target.value.trim();
+    adminSearch.offset = 0;
+    clearTimeout(adminSearchTimer);
+    adminSearchTimer = setTimeout(()=>loadAdmin(true),300);
+    return;
+  }
   if(e.target.id==='query') search(e.target.value);
   const calc=e.target.closest('.calc');
   if(!calc)return;
@@ -540,6 +800,14 @@ document.addEventListener('input',e=>{
   calc.querySelector('output').innerHTML=result({present:p.valueAsNumber,total:t.valueAsNumber});
 });
 document.addEventListener('change',e=>{
+  const adminField = {'admin-role':'role','admin-status':'status',
+                      'admin-sort':'sort'}[e.target.id];
+  if(adminField){
+    adminSearch[adminField] = e.target.value;
+    adminSearch.offset = 0;
+    loadAdmin(true);
+    return;
+  }
   const key=e.target.dataset.toggle;
   if(!key)return;
   prefs[key]=e.target.checked;
@@ -564,7 +832,7 @@ document.addEventListener('submit',e=>{
     read=false;
     header();
     if(dataSource!=='backend'){
-      notify('Attendance limit set to '+limit+'% in this demo.');
+      notify('Backend unreachable — limit not saved.'); limit=previous; render();
     }else{
       api('/settings',{method:'POST',body:JSON.stringify({attendance_threshold:limit/100})})
         .then(()=>notify('Attendance limit set to '+limit+'%.'))
@@ -590,12 +858,23 @@ document.addEventListener('submit',e=>{
 // ---- Backend connection (same-origin; demo data stays as fallback) ----
 async function api(path,options={}){
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),4000);
+  const timer=setTimeout(()=>controller.abort(),options.timeout||4000);
   try{
     const response=await fetch(path,{...options,signal:controller.signal,
-      headers:{'Content-Type':'application/json',...(options.headers||{})}});
-    if(!response.ok) throw new Error('HTTP '+response.status);
-    return await response.json();
+      headers:{'Content-Type':'application/json',
+        ...(authToken?{Authorization:'Bearer '+authToken}:{}),
+        ...(options.headers||{})}});
+    const payload=await response.json().catch(()=>({}));
+    if(!response.ok){
+      if(response.status===401 && authToken && !path.startsWith('/auth/')){
+        authToken=''; currentUser=null;
+        sessionStorage.removeItem('unitrack-token');
+        view='signup';
+      }
+      const err=new Error(payload.error||('HTTP '+response.status));
+      err.code=payload.code||''; err.status=response.status; throw err;
+    }
+    return payload;
   }finally{ clearTimeout(timer); }
 }
 const courseStyles=[
@@ -614,6 +893,7 @@ function courseStyle(name){
   return {icon:iconName,hue};
 }
 async function loadFromBackend(){
+  if(!authToken||!currentUser||currentUser.must_change_password) return false;
   try{
     const [subjectsData,attendanceData,assignmentsData,settings]=await Promise.all([
       api('/subjects'),api('/attendance'),api('/assignments'),api('/settings')]);
@@ -655,6 +935,130 @@ async function loadFromBackend(){
     return false;
   }
 }
-render();
+function adminUsersPath(){
+  const s = adminSearch;
+  const params = new URLSearchParams({sort:s.sort,limit:s.limit,offset:s.offset});
+  if(s.q) params.set('q',s.q);
+  if(s.role) params.set('role',s.role);
+  if(s.status) params.set('status',s.status);
+  return '/admin/users?'+params;
+}
+function paintAdminAccounts(){
+  // Update only the list so the search box keeps focus while typing.
+  const list = $('#admin-accounts'), pager = $('#admin-pager'),
+        title = $('#admin-accounts-title');
+  if(!list) { render(); return; }
+  list.innerHTML = adminAccountsList();
+  if(pager) pager.innerHTML = adminPager();
+  if(title) title.textContent = `Accounts (${adminSearch.total})`;
+}
+async function loadAdmin(paintOnly=false){
+  if(currentUser?.role!=='admin') return;
+  try{
+    const [users,audit]=await Promise.all([api(adminUsersPath()),api('/admin/audit')]);
+    adminData={users:users.users,audit:audit.audit};
+    adminSearch.total = users.total ?? users.users.length;
+    if(view==='admin') paintOnly ? paintAdminAccounts() : render();
+  }catch(error){ notify(error.message); }
+}
+async function adminSetStatus(id,action){
+  try{
+    await api(`/admin/users/${encodeURIComponent(id)}/${action}`,
+      {method:'POST',body:'{}'});
+    notify(action==='disable'?'Account disabled.':'Account enabled.');
+    await loadAdmin();
+    render();
+  }catch(error){ notify(error.message); }
+}
+async function afterAuth(payload,isSignup=false){
+  authToken=payload.token||authToken;
+  currentUser=payload.user;
+  sessionStorage.setItem('unitrack-token',authToken);
+  authError='';
+  if(currentUser.must_change_password){ view='change-password'; render(); return; }
+  skeleton();
+  await loadFromBackend();
+  view=(isSignup||(!courses.length&&!tasks.length))?'portal':'overview';
+  render();
+}
+document.addEventListener('submit',async e=>{
+  if(e.target.id==='portal-form'){
+    e.preventDefault();
+    const data=Object.fromEntries(new FormData(e.target).entries());
+    if(!String(data.uni_id||'').trim())
+      data.uni_id=String(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    portalForm={uni_name:data.uni_name||'',uni_id:data.uni_id,portal_url:data.portal_url||'',username:data.username||''};
+    delete data.uni_name;
+    portalBusy=true; portalError=''; portalErrorCode=''; portalStep=0; render();
+    const stepTimer=setInterval(()=>{ if(portalStep<2){portalStep++; if(view==='portal'&&!portalReview) render();} },6000);
+    try{
+      const payload=await api('/portal/scrape',{method:'POST',timeout:120000,body:JSON.stringify(data)});
+      portalStep=2; portalReview=payload.review;
+      notify('Portal read — review the numbers before importing.');
+    }catch(error){
+      portalError=error.name==='AbortError'?'The portal took too long to answer. Nothing was imported — try again.':error.message;
+      portalErrorCode=error.code||'';
+    }finally{ clearInterval(stepTimer); data.password=''; }
+    portalBusy=false; render();
+    return;
+  }
+  if(!['login-form','signup-form','change-password-form'].includes(e.target.id)) return;
+  e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target).entries());
+  const button=e.target.querySelector('button[type=submit]');
+  button.disabled=true; button.classList.add('loading');
+  try{
+    if(e.target.id==='login-form')
+      await afterAuth(await api('/auth/login',{method:'POST',body:JSON.stringify(data)}));
+    else if(e.target.id==='signup-form')
+      await afterAuth(await api('/auth/signup',{method:'POST',body:JSON.stringify(data)}),true);
+    else{
+      const payload=await api('/auth/change-password',{method:'POST',body:JSON.stringify(data)});
+      currentUser=payload.user; authError='';
+      notify('Password changed.');
+      view='overview'; render();
+      if(await loadFromBackend()) render();
+    }
+  }catch(error){
+    authError=error.message;
+    render();
+  }
+});
+async function boot(){
+  view=authToken?'overview':'signup';
+  render();
+  if(!authToken) return;
+  try{
+    const payload=await api('/auth/me');
+    currentUser=payload.user;
+    if(currentUser.must_change_password){ view='change-password'; render(); return; }
+    skeleton();
+    await loadFromBackend();
+    view=(!courses.length&&!tasks.length)?'portal':'overview'; render();
+  }catch{
+    authToken=''; currentUser=null;
+    sessionStorage.removeItem('unitrack-token');
+    view='signup'; render();
+  }
+}
+boot();
 setInterval(tick,1000);
-loadFromBackend().then(ok=>{ if(ok) render(); });
+
+/* PWA: installable shell + install prompt. Registration only works in a
+   secure context (HTTPS or localhost); on plain-HTTP LAN it silently
+   no-ops and the app still runs in the browser tab. */
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  notify('UniTrack install ho sakta hai — browser menu se "Install app" chuno.');
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  notify('UniTrack install ho gaya.');
+});
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}

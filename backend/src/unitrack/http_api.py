@@ -1,31 +1,40 @@
-"""Optional stdlib HTTP JSON API (local development only, no auth).
+"""Stdlib HTTP JSON API with email login, tokens and an admin portal.
 
-Flutter can later talk to a hosted version of this contract, or embed the
-same rules natively.  Do not expose this server publicly as-is: it has no
-authentication because UniTrack v1 is a personal, single-user backend.
+Pipeline: frontend -> this API -> services (UniTrackService/AuthService)
+-> repositories -> SQLite.  Every student-data endpoint requires a Bearer
+session token and is scoped to that token's user; admin endpoints require
+an active admin.  Only /health, /auth/signup, /auth/login and the static
+frontend files are public.
 
-The same server can also serve the UniTrack frontend (``frontend/`` in the
-fullstack package) same-origin, so the browser app can call the JSON API
-with plain relative ``fetch`` URLs and no CORS is needed.
+Still local-first: run it on your own machine/LAN.  Before any public
+hosting add HTTPS (tokens must never travel over plain HTTP in public).
 """
 from __future__ import annotations
 
 import json
 import mimetypes
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .adapters import SampleAdapter
+from .auth import AuthError, AuthService
 from .models import AttendanceRecord, Subject, UserSettings, ValidationError, WorkItem
+from .portal_scraper import PortalScraperError, PortalScraperFlow
+from .registry import AdapterRegistry
+from .repositories import User
 from .seed import seed_demo
 from .service import UniTrackService
 
 _API_PREFIXES = (
     "/health", "/dashboard", "/assignments", "/attendance", "/subjects",
     "/settings", "/notifications", "/work-items", "/sync", "/seed",
+    "/portal",
+    "/auth", "/admin",
 )
+_PUBLIC_POSTS = {"/auth/signup", "/auth/login"}
+_MAX_BODY = 64 * 1024
 
 
 def _subject_dict(subject: Subject) -> dict:
@@ -47,23 +56,44 @@ def _settings_dict(settings: UserSettings) -> dict:
 
 class _Handler(BaseHTTPRequestHandler):
     service: UniTrackService  # injected by make_server
-    static_dir: Optional[Path] = None  # injected by make_server
+    auth: AuthService         # injected by make_server
+    portal_flow: PortalScraperFlow  # injected by make_server
+    static_dir: Optional[Path] = None
 
-    def log_message(self, *args: object) -> None:  # keep test output clean
+    def log_message(self, *args: object) -> None:
         pass
+
+    # -- plumbing -----------------------------------------------------------
+    def _security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            "worker-src 'self'; manifest-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
 
     def _send(self, status: int, payload: Any) -> None:
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
+        if length > _MAX_BODY:
+            raise AuthError("request body too large", 413)
         if length == 0:
             return {}
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0]
+        if content_type != "application/json":
+            raise AuthError("Content-Type must be application/json", 415)
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError as exc:
@@ -72,13 +102,23 @@ class _Handler(BaseHTTPRequestHandler):
             raise ValidationError("request body must be a JSON object")
         return data
 
-    def _send_static(self, url_path: str) -> bool:
-        """Serve one file from static_dir; False if not available.
+    def _token(self) -> str:
+        header = self.headers.get("Authorization") or ""
+        if header.lower().startswith("bearer "):
+            return header[7:].strip()
+        return ""
 
-        Only regular files inside static_dir are served (path traversal
-        and directory listing are refused), so the frontend's
-        index.html/app.js/style.css/art.js/assets/* load same-origin.
-        """
+    def _require_user(self, *, allow_must_change: bool = False) -> User:
+        user = self.auth.authenticate(self._token())
+        if user.must_change_password and not allow_must_change:
+            raise AuthError(
+                "change your password before using the app", 403)
+        return user
+
+    def _client_ip(self) -> str:
+        return self.client_address[0] if self.client_address else "local"
+
+    def _send_static(self, url_path: str) -> bool:
         if self.static_dir is None:
             return False
         relative = "index.html" if url_path in ("", "/") else unquote(url_path).lstrip("/")
@@ -96,65 +136,133 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
         return True
 
-    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+    # -- GET ------------------------------------------------------------------
+    def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         try:
             if parsed.path == "/health":
                 self._send(200, {"ok": True, "service": "unitrack-backend"})
-            elif parsed.path == "/dashboard":
-                self._send(200, self.service.dashboard())
+                return
+            if not parsed.path.startswith(_API_PREFIXES):
+                if self._send_static(parsed.path):
+                    return
+                self._send(404, {"error": "not found"})
+                return
+            if parsed.path == "/auth/me":
+                user = self._require_user(allow_must_change=True)
+                self._send(200, {"user": user.public()})
+                return
+            user = self._require_user()
+            uid = user.id
+            if parsed.path == "/dashboard":
+                self._send(200, self.service.dashboard(user_id=uid))
             elif parsed.path == "/assignments":
                 include = query.get("include_submitted", ["true"])[0].lower() != "false"
-                self._send(200, {"items": self.service.assignments(include_submitted=include)})
+                self._send(200, {"items": self.service.assignments(
+                    include_submitted=include, user_id=uid)})
             elif parsed.path == "/attendance":
-                self._send(200, {"subjects": self.service.attendance_report()})
+                self._send(200, {"subjects": self.service.attendance_report(uid)})
             elif parsed.path == "/subjects":
-                self._send(200, {"subjects": [_subject_dict(s) for s in self.service.list_subjects()]})
+                self._send(200, {"subjects": [
+                    _subject_dict(s) for s in self.service.list_subjects(uid)]})
             elif parsed.path == "/notifications/due":
                 mark = query.get("mark_sent", ["false"])[0].lower() == "true"
-                notes = self.service.due_notifications(mark_sent=mark)
+                notes = self.service.due_notifications(mark_sent=mark, user_id=uid)
                 self._send(200, {"notifications": [n.to_dict() for n in notes]})
             elif parsed.path == "/settings":
-                self._send(200, _settings_dict(self.service.get_settings()))
-            elif not parsed.path.startswith(_API_PREFIXES) and self._send_static(parsed.path):
-                pass  # frontend file served same-origin
+                self._send(200, _settings_dict(self.service.get_settings(uid)))
+            elif parsed.path == "/admin/users":
+                # Search/filter/sort/paginate; admin auth inside auth.py.
+                # Bad limit/offset raise ValueError -> 400 below.
+                self._send(200, self.auth.admin_search_users(
+                    user,
+                    query=query.get("q", [""])[0],
+                    role=query.get("role", [""])[0],
+                    status=query.get("status", [""])[0],
+                    sort=query.get("sort", ["newest"])[0],
+                    limit=int(query.get("limit", ["20"])[0]),
+                    offset=int(query.get("offset", ["0"])[0])))
+            elif parsed.path == "/admin/audit":
+                limit = int(query.get("limit", ["100"])[0])
+                self._send(200, {"audit": self.auth.admin_audit(user, limit)})
+            elif parsed.path.startswith("/admin/users/") and \
+                    parsed.path.endswith("/data"):
+                target = unquote(parsed.path[len("/admin/users/"):-len("/data")])
+                self._send(200, self.auth.admin_user_data(user, target))
             else:
                 self._send(404, {"error": "not found"})
-        except ValidationError as exc:
+        except AuthError as exc:
+            self._send(exc.status, {"error": str(exc)})
+        except PortalScraperError as exc:
+            self._send(exc.status, {"error": str(exc), "code": exc.code})
+        except (ValidationError, ValueError) as exc:
             self._send(400, {"error": str(exc)})
 
+    # -- POST -------------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         try:
             data = self._body()
+            if parsed.path == "/auth/signup":
+                user = self.auth.signup(
+                    data.get("email"), data.get("password"),
+                    data.get("display_name"))
+                # Fresh account gets its own empty portal; log straight in.
+                user, token, expires = self.auth.login(
+                    data.get("email"), data.get("password"), self._client_ip())
+                self._send(201, {"user": user.public(), "token": token,
+                                 "expires_at_utc": expires.isoformat()})
+                return
+            if parsed.path == "/auth/login":
+                user, token, expires = self.auth.login(
+                    data.get("email"), data.get("password"), self._client_ip())
+                self._send(200, {"user": user.public(), "token": token,
+                                 "expires_at_utc": expires.isoformat()})
+                return
+            if parsed.path == "/auth/logout":
+                self.auth.logout(self._token())
+                self._send(200, {"ok": True})
+                return
+            if parsed.path == "/auth/change-password":
+                user = self._require_user(allow_must_change=True)
+                self.auth.change_password(
+                    user, data.get("current_password"),
+                    data.get("new_password"), keep_token=self._token())
+                fresh = self.auth.accounts.by_id(user.id)
+                self._send(200, {"user": fresh.public() if fresh else None})
+                return
+
+            user = self._require_user()
+            uid = user.id
             if parsed.path == "/subjects":
-                subject = self.service.add_subject(Subject(**data))
+                subject = self.service.add_subject(Subject(**data), uid)
                 self._send(201, _subject_dict(subject))
             elif parsed.path == "/work-items":
-                item = self.service.add_work_item(WorkItem(**data))
+                item = self.service.add_work_item(WorkItem(**data), uid)
                 self._send(201, {"id": item.id, "title": item.title})
-            elif parsed.path.startswith("/work-items/") and parsed.path.endswith("/status"):
+            elif parsed.path.startswith("/work-items/") and \
+                    parsed.path.endswith("/status"):
                 item_id = unquote(parsed.path[len("/work-items/"):-len("/status")])
                 if not item_id or "/" in item_id:
                     self._send(404, {"error": "not found"})
                     return
-                view = self.service.set_work_item_status(item_id, data.get("status", ""))
+                view = self.service.set_work_item_status(
+                    item_id, data.get("status", ""), uid)
                 self._send(200, view)
             elif parsed.path == "/attendance":
-                record = self.service.set_attendance(AttendanceRecord(**data))
+                record = self.service.set_attendance(AttendanceRecord(**data), uid)
                 self._send(201, {"subject_id": record.subject_id,
                                  "total_classes": record.total_classes,
                                  "present_classes": record.present_classes,
                                  "absent_classes": record.absent_classes})
             elif parsed.path == "/settings":
-                # Partial update: merge over current settings so posting
-                # only the attendance threshold cannot reset reminders.
-                merged = _settings_dict(self.service.get_settings())
+                merged = _settings_dict(self.service.get_settings(uid))
                 unknown = set(data) - set(merged)
                 if unknown:
                     raise ValidationError(
@@ -162,45 +270,99 @@ class _Handler(BaseHTTPRequestHandler):
                 merged.update(data)
                 merged["reminder_offsets_seconds"] = tuple(
                     merged["reminder_offsets_seconds"])
-                settings = self.service.update_settings(UserSettings(**merged))
+                settings = self.service.update_settings(
+                    UserSettings(**merged), uid)
                 self._send(200, _settings_dict(settings))
+            elif parsed.path == "/portal/scrape":
+                # Portal secret is used for this one login only: never
+                # stored, logged, or echoed back.  Imports nothing --
+                # the student reviews the numbers first.
+                review = self.portal_flow.start_scrape(
+                    uid, data.get("uni_id", ""), data.get("portal_url", ""),
+                    data.get("username", ""), data.get("password", ""),
+                    user_id=uid)
+                data.clear()
+                self._send(200, {"review": review.summary_dict()})
+            elif parsed.path == "/portal/scrape/confirm":
+                result = self.portal_flow.confirm_review(
+                    data.get("review_id", ""), student_id=uid,
+                    acknowledge_extracted=bool(
+                        data.get("acknowledge_extracted")))
+                self._send(200, {"import": result.to_dict()})
+            elif parsed.path == "/portal/scrape/reject":
+                self.portal_flow.reject_review(
+                    data.get("review_id", ""), student_id=uid)
+                self._send(200, {"ok": True})
             elif parsed.path == "/seed/demo":
-                self._send(200, seed_demo(self.service))
+                self._send(200, seed_demo(self.service, uid))
             elif parsed.path == "/sync/sample":
-                result = self.service.sync(SampleAdapter(base_time=self.service.now()))
+                result = self.service.sync(
+                    SampleAdapter(base_time=self.service.now()), user_id=uid)
                 self._send(200, result.to_dict())
+            elif parsed.path.startswith("/admin/users/") and \
+                    (parsed.path.endswith("/disable")
+                     or parsed.path.endswith("/enable")):
+                action = parsed.path.rsplit("/", 1)[-1]
+                target = unquote(parsed.path[
+                    len("/admin/users/"):-(len(action) + 1)])
+                updated = self.auth.admin_set_status(
+                    user, target,
+                    "disabled" if action == "disable" else "active")
+                self._send(200, {"user": updated.public()})
             else:
                 self._send(404, {"error": "not found"})
+        except AuthError as exc:
+            self._send(exc.status, {"error": str(exc)})
+        except PortalScraperError as exc:
+            self._send(exc.status, {"error": str(exc), "code": exc.code})
         except (ValidationError, TypeError) as exc:
             self._send(400, {"error": str(exc)})
 
 
 def make_server(service: UniTrackService, host: str = "127.0.0.1",
                 port: int = 8765,
-                static_dir: str | Path | None = None) -> ThreadingHTTPServer:
+                static_dir: str | Path | None = None,
+                auth: AuthService | None = None,
+                portal_flow: PortalScraperFlow | None = None) -> HTTPServer:
     handler = type("BoundHandler", (_Handler,), {
         "service": service,
+        "auth": auth or AuthService(service.storage, clock=service.clock),
+        # One flow per server so pending reviews survive between the
+        # scrape and confirm calls (in memory only, short-lived).
+        "portal_flow": portal_flow or PortalScraperFlow(
+            service,
+            AdapterRegistry(service.storage, clock=service.clock),
+            clock=service.clock, min_interval_seconds=10.0),
         "static_dir": Path(static_dir) if static_dir else None,
     })
-    return ThreadingHTTPServer((host, port), handler)
+    # Single-threaded on purpose: one SQLite connection, requests
+    # queue instead of racing it.  Plenty for a local/LAN student app.
+    return HTTPServer((host, port), handler)
 
 
 def _default_frontend_dir() -> Optional[Path]:
-    """frontend/ next to backend/ in the fullstack package layout."""
     candidate = Path(__file__).resolve().parents[3] / "frontend"
     return candidate if (candidate / "index.html").is_file() else None
 
 
-def serve(db_path: str = "unitrack.db", host: str = "127.0.0.1", port: int = 8765,
-          static_dir: str | Path | None = None, seed: bool = True) -> None:
+def serve(db_path: str = "unitrack.db", host: str = "127.0.0.1",
+          port: int = 8765, static_dir: str | Path | None = None,
+          seed: bool = False) -> None:
     service = UniTrackService(db_path)
+    auth = AuthService(service.storage, clock=service.clock)
+    if auth.ensure_admin_from_env():
+        print("Admin account created from UNITRACK_ADMIN_EMAIL "
+              "(password change required on first login)")
     if seed:
-        result = seed_demo(service)  # no-op unless the database is empty
+        accounts = auth.ensure_demo_accounts()
+        result = seed_demo(service, accounts["user_id"])
         if result["seeded"]:
             print(f"Seeded demo data: {result['subjects']} subjects, "
                   f"{result['work_items']} work items")
+        print("DEMO MODE (explicit --demo): demo accounts/data seeded. "
+              "Never use for a real account.")
     frontend = Path(static_dir) if static_dir else _default_frontend_dir()
-    server = make_server(service, host, port, static_dir=frontend)
+    server = make_server(service, host, port, static_dir=frontend, auth=auth)
     print(f"UniTrack on http://{host}:{port} (Ctrl+C to stop)")
     if frontend:
         print(f"Serving frontend from {frontend}")

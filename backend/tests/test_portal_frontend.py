@@ -1,0 +1,51 @@
+"""Frontend portal-flow contract: everything happens from the app UI."""
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+APP = (ROOT / "frontend" / "app.js").read_text()
+CSS = (ROOT / "frontend" / "advanced.css").read_text()
+
+
+class PortalFrontendTests(unittest.TestCase):
+    def test_connect_form_fields(self):
+        for field in ("uni_name", "uni_id", "portal_url", "username",
+                      "password"):
+            self.assertIn(f'name="{field}"', APP)
+        self.assertIn('type="password"', APP)
+        self.assertIn("password is never saved", APP)
+
+    def test_uni_name_auto_slug_and_password_cleared(self):
+        self.assertIn("data.uni_id=String(data.uni_name", APP)
+        self.assertIn("data.password=''", APP)
+        self.assertNotIn("localStorage.setItem('unitrack-portal", APP)
+        self.assertNotIn("sessionStorage.setItem('unitrack-portal", APP)
+
+    def test_progress_and_long_timeout(self):
+        self.assertIn("PORTAL_STEPS", APP)
+        self.assertIn("portalProgressHtml", APP)
+        self.assertIn("timeout:120000", APP)
+        self.assertIn(".portal-progress", CSS)
+
+    def test_error_states(self):
+        for code in ("captcha_or_otp", "portal_login_failed",
+                     "portal_layout_changed", "portal_validation_failed",
+                     "portal_rate_limited", "review_not_usable"):
+            self.assertIn(code, APP)
+        self.assertIn("err.code=payload.code", APP)
+
+    def test_review_confirm_reject_badges(self):
+        for text in ("Review before import", "Confirm import",
+                     "Numbers look wrong", "Existing adapter reused",
+                     "Design change detected", "portal-ack"):
+            self.assertIn(text, APP)
+        self.assertIn("/portal/scrape/confirm", APP)
+        self.assertIn("/portal/scrape/reject", APP)
+
+    def test_dashboard_refresh_after_import(self):
+        self.assertIn("await loadFromBackend();", APP)
+        self.assertIn("navigate('overview')", APP)
+
+
+if __name__ == "__main__":
+    unittest.main()

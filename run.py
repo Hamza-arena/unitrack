@@ -2,13 +2,18 @@
 """Run UniTrack fullstack locally: backend API + frontend, same origin.
 
 Usage:
-    python3 run.py [port] [db-path]
+    python3 run.py [port] [db-path] [--lan] [--demo]
 
-Defaults: port 8765, database ./unitrack.db (created on first run and
-seeded with the demo subjects/tasks only if it is empty).
+--lan binds 0.0.0.0 so a phone on the same Wi-Fi can open the app
+(http://<PC-LAN-IP>:<port>).  Plain HTTP on LAN only — never expose
+publicly; PWA install needs HTTPS or localhost (secure context).
 
-Local development only — the API has no authentication, so do not expose
-this server publicly as-is.
+Defaults: port 8765, database ./unitrack.db (created empty on first
+run).  First screen is signup with your own email, then Connect
+University Portal.  No demo account or demo data is created unless you
+explicitly pass --demo.  Optional first admin: set
+UNITRACK_ADMIN_EMAIL + UNITRACK_ADMIN_PASSWORD in the environment.
+Do not expose publicly over plain HTTP — use HTTPS first.
 """
 import sys
 from pathlib import Path
@@ -19,7 +24,13 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 from unitrack.http_api import serve  # noqa: E402
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    db = sys.argv[2] if len(sys.argv) > 2 else str(ROOT / "unitrack.db")
+    args = [a for a in sys.argv[1:] if a not in ("--lan", "--demo")]
+    lan = "--lan" in sys.argv[1:]
+    demo = "--demo" in sys.argv[1:]
+    port = int(args[0]) if args else 8765
+    db = args[1] if len(args) > 1 else str(ROOT / "unitrack.db")
+    host = "0.0.0.0" if lan else "127.0.0.1"
     print(f"Open http://127.0.0.1:{port} in your browser")
-    serve(db, port=port, static_dir=ROOT / "frontend")
+    if lan:
+        print("LAN mode: phone on same Wi-Fi -> http://<PC-LAN-IP>:%d" % port)
+    serve(db, host=host, port=port, static_dir=ROOT / "frontend", seed=demo)

@@ -42,11 +42,11 @@ _TASKS = [
 ]
 
 
-def seed_demo(service: UniTrackService) -> dict:
+def seed_demo(service: UniTrackService, user_id: str = 'local') -> dict:
     """Insert the demo set if (and only if) the database is empty."""
-    if service.list_subjects():
+    if service.list_subjects(user_id):
         return {"seeded": False, "reason": "database already has subjects"}
-    settings = service.get_settings()
+    settings = service.get_settings(user_id)
     now_local = service.now().astimezone(settings.timezone)
     today = now_local.date()
 
@@ -67,10 +67,10 @@ def seed_demo(service: UniTrackService) -> dict:
     for subject_id, name, code, present, total in _SUBJECTS:
         service.add_subject(Subject(
             id=subject_id, name=name, code=code, source="seed-demo",
-            external_id=subject_id))
+            external_id=subject_id), user_id)
         service.set_attendance(AttendanceRecord(
             subject_id=subject_id, total_classes=total,
-            present_classes=present, source="seed-demo"))
+            present_classes=present, source="seed-demo"), user_id)
 
     for index, (subject_idx, title, kind, offset, hour, minute,
                 submitted, description) in enumerate(_TASKS):
@@ -81,6 +81,6 @@ def seed_demo(service: UniTrackService) -> dict:
             title=title, kind=kind, deadline=due,
             status="submitted" if submitted else "pending",
             description=description, source="seed-demo",
-            external_id=f"seed-task-{index}"))
+            external_id=f"seed-task-{index}"), user_id)
 
     return {"seeded": True, "subjects": len(_SUBJECTS), "work_items": len(_TASKS)}

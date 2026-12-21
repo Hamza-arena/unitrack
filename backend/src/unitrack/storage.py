@@ -24,7 +24,8 @@ from .models import (
     parse_datetime,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+LEGACY_USER_ID = 'local'
 
 
 _SECRET_VALUE = re.compile(
@@ -66,6 +67,15 @@ class Storage:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._migrate()
+
+    def read_one(self, sql: str, params: tuple = ()):
+        """Locked single-row read (safe under concurrent HTTP threads)."""
+        with self._lock:
+            return self._conn.execute(sql, params).fetchone()
+
+    def read_all(self, sql: str, params: tuple = ()) -> list:
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
 
     def close(self) -> None:
         self._conn.close()
@@ -109,107 +119,160 @@ class Storage:
 
     # -- schema -----------------------------------------------------------
     def _migrate(self) -> None:
-        with self.transaction() as conn:
-            conn.executescript(
-                """
+        """Schema v3: multi-user pipeline.
+
+        Student data tables carry ``user_id`` and composite keys, so the
+        same subject/task ids can exist for different users and every query
+        is scoped to one owner.  Accounts/sessions live in their own tables
+        (only password *hashes* and token *hashes* are stored, never the
+        secrets themselves).  Existing v2 rows migrate to the legacy
+        ``local`` owner so old databases keep working.
+        """
+        with self._lock:
+            conn = self._conn
+            conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(subjects)")}
+                if cols and "user_id" not in cols:
+                    conn.executescript("""
+                        ALTER TABLE subjects RENAME TO subjects_v2;
+                        ALTER TABLE work_items RENAME TO work_items_v2;
+                        ALTER TABLE attendance RENAME TO attendance_v2;
+                        ALTER TABLE settings RENAME TO settings_v2;
+                        ALTER TABLE notification_log RENAME TO notification_log_v2;
+                    """)
+                conn.executescript("""
                 CREATE TABLE IF NOT EXISTS metadata (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
+                    key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    email_norm TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user'
+                        CHECK(role IN ('user','admin')),
+                    status TEXT NOT NULL DEFAULT 'active'
+                        CHECK(status IN ('active','disabled')),
+                    must_change_password INTEGER NOT NULL DEFAULT 0,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL,
+                    last_login_at_utc TEXT
                 );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at_utc TEXT NOT NULL,
+                    expires_at_utc TEXT NOT NULL,
+                    revoked_at_utc TEXT,
+                    last_seen_at_utc TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email_norm TEXT NOT NULL,
+                    ip_hash TEXT NOT NULL,
+                    success INTEGER NOT NULL,
+                    at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_login_attempts
+                    ON login_attempts(email_norm, ip_hash, at_utc);
                 CREATE TABLE IF NOT EXISTS subjects (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    code TEXT,
-                    teacher TEXT,
-                    source TEXT NOT NULL DEFAULT 'manual',
-                    external_id TEXT,
-                    UNIQUE(source, external_id)
-                );
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    id TEXT NOT NULL, name TEXT NOT NULL, code TEXT, teacher TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual', external_id TEXT,
+                    PRIMARY KEY(user_id, id),
+                    UNIQUE(user_id, source, external_id));
                 CREATE TABLE IF NOT EXISTS work_items (
-                    id TEXT PRIMARY KEY,
-                    subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-                    title TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    id TEXT NOT NULL, subject_id TEXT NOT NULL, title TEXT NOT NULL,
                     kind TEXT NOT NULL CHECK(kind IN ('assignment','quiz')),
                     deadline_utc TEXT NOT NULL,
                     status TEXT NOT NULL CHECK(status IN ('pending','submitted','missed')),
-                    description TEXT,
-                    source TEXT NOT NULL DEFAULT 'manual',
-                    external_id TEXT,
-                    created_at_utc TEXT,
-                    updated_at_utc TEXT,
-                    UNIQUE(source, external_id)
-                );
+                    description TEXT, source TEXT NOT NULL DEFAULT 'manual',
+                    external_id TEXT, created_at_utc TEXT, updated_at_utc TEXT,
+                    PRIMARY KEY(user_id, id),
+                    UNIQUE(user_id, source, external_id),
+                    FOREIGN KEY(user_id, subject_id)
+                        REFERENCES subjects(user_id, id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS attendance (
-                    subject_id TEXT PRIMARY KEY REFERENCES subjects(id) ON DELETE CASCADE,
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    subject_id TEXT NOT NULL,
                     total_classes INTEGER NOT NULL CHECK(total_classes >= 0),
                     present_classes INTEGER NOT NULL CHECK(present_classes >= 0),
                     absent_classes INTEGER NOT NULL CHECK(absent_classes >= 0),
-                    source TEXT NOT NULL DEFAULT 'manual',
-                    external_id TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual', external_id TEXT,
                     updated_at_utc TEXT,
                     CHECK(present_classes <= total_classes),
-                    CHECK(present_classes + absent_classes <= total_classes)
-                );
+                    CHECK(present_classes + absent_classes <= total_classes),
+                    PRIMARY KEY(user_id, subject_id),
+                    FOREIGN KEY(user_id, subject_id)
+                        REFERENCES subjects(user_id, id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS settings (
-                    id INTEGER PRIMARY KEY CHECK(id = 1),
-                    payload_json TEXT NOT NULL
-                );
+                    user_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS notification_log (
-                    dedupe_key TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    fired_at_utc TEXT NOT NULL
-                );
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    dedupe_key TEXT NOT NULL, kind TEXT NOT NULL,
+                    title TEXT NOT NULL, body TEXT NOT NULL,
+                    fired_at_utc TEXT NOT NULL,
+                    PRIMARY KEY(user_id, dedupe_key));
                 CREATE TABLE IF NOT EXISTS sync_runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source TEXT NOT NULL,
-                    started_at_utc TEXT NOT NULL,
-                    finished_at_utc TEXT,
-                    status TEXT NOT NULL,
-                    detail_json TEXT NOT NULL DEFAULT '{}'
-                );
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
+                    started_at_utc TEXT NOT NULL, finished_at_utc TEXT,
+                    status TEXT NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}');
                 CREATE INDEX IF NOT EXISTS idx_work_items_deadline
-                    ON work_items(deadline_utc);
-                CREATE INDEX IF NOT EXISTS idx_work_items_subject
-                    ON work_items(subject_id);
-                -- Adapter registry (schema v2).  One versioned adapter per
-                -- university; students of the same university reuse it.
-                -- NOTE: no credential columns anywhere in this schema, by
-                -- design.  Passwords/tokens live in platform secure
-                -- storage only (see security.py).
+                    ON work_items(user_id, deadline_utc);
                 CREATE TABLE IF NOT EXISTS adapter_registry (
-                    uni_id TEXT NOT NULL,
-                    version INTEGER NOT NULL,
+                    uni_id TEXT NOT NULL, version INTEGER NOT NULL,
                     status TEXT NOT NULL CHECK(status IN
                         ('draft','pending_confirmation','active','stale',
                          'manual_only','disabled')),
-                    fingerprint TEXT,
-                    config_json TEXT NOT NULL DEFAULT '{}',
+                    fingerprint TEXT, config_json TEXT NOT NULL DEFAULT '{}',
                     origin TEXT NOT NULL DEFAULT 'inferred',
-                    created_at_utc TEXT NOT NULL,
-                    updated_at_utc TEXT NOT NULL,
-                    PRIMARY KEY (uni_id, version)
-                );
+                    created_at_utc TEXT NOT NULL, updated_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (uni_id, version));
                 CREATE TABLE IF NOT EXISTS student_enrollments (
-                    student_id TEXT PRIMARY KEY,
-                    uni_id TEXT NOT NULL,
-                    enrolled_at_utc TEXT NOT NULL
-                );
+                    student_id TEXT PRIMARY KEY, uni_id TEXT NOT NULL,
+                    enrolled_at_utc TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS audit_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    at_utc TEXT NOT NULL,
-                    actor TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    detail_json TEXT NOT NULL DEFAULT '{}'
-                );
-                """
-            )
-            conn.execute(
-                "INSERT INTO metadata(key, value) VALUES('schema_version', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (str(SCHEMA_VERSION),),
-            )
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, at_utc TEXT NOT NULL,
+                    actor TEXT NOT NULL, event TEXT NOT NULL,
+                    detail_json TEXT NOT NULL DEFAULT '{}');
+                """)
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if "subjects_v2" in tables:
+                    conn.executescript("""
+                        INSERT OR IGNORE INTO subjects
+                            SELECT 'local', id, name, code, teacher, source,
+                                   external_id FROM subjects_v2;
+                        INSERT OR IGNORE INTO work_items
+                            SELECT 'local', id, subject_id, title, kind,
+                                   deadline_utc, status, description, source,
+                                   external_id, created_at_utc, updated_at_utc
+                            FROM work_items_v2;
+                        INSERT OR IGNORE INTO attendance
+                            SELECT 'local', subject_id, total_classes,
+                                   present_classes, absent_classes, source,
+                                   external_id, updated_at_utc FROM attendance_v2;
+                        INSERT OR IGNORE INTO settings
+                            SELECT 'local', payload_json FROM settings_v2;
+                        INSERT OR IGNORE INTO notification_log
+                            SELECT 'local', dedupe_key, kind, title, body,
+                                   fired_at_utc FROM notification_log_v2;
+                        DROP TABLE work_items_v2;
+                        DROP TABLE attendance_v2;
+                        DROP TABLE subjects_v2;
+                        DROP TABLE settings_v2;
+                        DROP TABLE notification_log_v2;
+                    """)
+                conn.execute(
+                    "INSERT INTO metadata(key, value) VALUES('schema_version', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (str(SCHEMA_VERSION),))
+                conn.commit()
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
 
     # -- metadata / last updated -----------------------------------------
     def set_metadata(self, key: str, value: str) -> None:
@@ -224,54 +287,68 @@ class Storage:
         row = self._conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
         return None if row is None else str(row["value"])
 
-    def touch_last_updated(self, when: datetime, source: Optional[str] = None) -> None:
-        self.set_metadata("last_updated_utc", _iso(when) or "")
+    def touch_last_updated(self, when: datetime, source: Optional[str] = None,
+                           user_id: str = LEGACY_USER_ID) -> None:
+        self.set_metadata(f"last_updated_utc:{user_id}", _iso(when) or "")
+        if user_id == LEGACY_USER_ID:
+            self.set_metadata("last_updated_utc", _iso(when) or "")
         if source:
-            self.set_metadata(f"last_updated_utc:{source}", _iso(when) or "")
+            self.set_metadata(f"last_updated_utc:{user_id}:{source}", _iso(when) or "")
 
-    def last_updated(self, source: Optional[str] = None) -> Optional[datetime]:
-        raw = self.get_metadata(f"last_updated_utc:{source}" if source else "last_updated_utc")
+    def last_updated(self, source: Optional[str] = None,
+                     user_id: str = LEGACY_USER_ID) -> Optional[datetime]:
+        key = (f"last_updated_utc:{user_id}:{source}" if source
+               else f"last_updated_utc:{user_id}")
+        raw = self.get_metadata(key)
+        if raw is None and user_id == LEGACY_USER_ID and not source:
+            raw = self.get_metadata("last_updated_utc")
         return parse_datetime(raw, "last_updated") if raw else None
 
     # -- subjects ---------------------------------------------------------
-    def upsert_subject(self, subject: Subject) -> Subject:
+    def upsert_subject(self, subject: Subject, user_id: str = LEGACY_USER_ID) -> Subject:
         existing = None
         if subject.external_id:
-            existing = self.find_subject_by_external(subject.source, subject.external_id)
+            existing = self.find_subject_by_external(subject.source, subject.external_id, user_id)
         subject_id = existing.id if existing else subject.id
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO subjects(id, name, code, teacher, source, external_id)
-                VALUES(?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET
+                INSERT INTO subjects(user_id, id, name, code, teacher, source, external_id)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(user_id, id) DO UPDATE SET
                     name=excluded.name, code=excluded.code, teacher=excluded.teacher,
                     source=excluded.source, external_id=excluded.external_id
                 """,
-                (subject_id, subject.name, subject.code, subject.teacher,
+                (user_id, subject_id, subject.name, subject.code, subject.teacher,
                  subject.source, subject.external_id),
             )
-        result = self.get_subject(subject_id)
+        result = self.get_subject(subject_id, user_id)
         assert result is not None
         return result
 
-    def get_subject(self, subject_id: str) -> Optional[Subject]:
-        row = self._conn.execute("SELECT * FROM subjects WHERE id=?", (subject_id,)).fetchone()
-        return self._subject_from_row(row) if row else None
-
-    def find_subject_by_external(self, source: str, external_id: str) -> Optional[Subject]:
+    def get_subject(self, subject_id: str, user_id: str = LEGACY_USER_ID) -> Optional[Subject]:
         row = self._conn.execute(
-            "SELECT * FROM subjects WHERE source=? AND external_id=?", (source, external_id)
-        ).fetchone()
+            "SELECT * FROM subjects WHERE user_id=? AND id=?",
+            (user_id, subject_id)).fetchone()
         return self._subject_from_row(row) if row else None
 
-    def list_subjects(self) -> list[Subject]:
-        rows = self._conn.execute("SELECT * FROM subjects ORDER BY name, id").fetchall()
+    def find_subject_by_external(self, source: str, external_id: str,
+                                 user_id: str = LEGACY_USER_ID) -> Optional[Subject]:
+        row = self._conn.execute(
+            "SELECT * FROM subjects WHERE user_id=? AND source=? AND external_id=?",
+            (user_id, source, external_id)).fetchone()
+        return self._subject_from_row(row) if row else None
+
+    def list_subjects(self, user_id: str = LEGACY_USER_ID) -> list[Subject]:
+        rows = self._conn.execute(
+            "SELECT * FROM subjects WHERE user_id=? ORDER BY name, id",
+            (user_id,)).fetchall()
         return [self._subject_from_row(r) for r in rows]
 
-    def delete_subject(self, subject_id: str) -> bool:
+    def delete_subject(self, subject_id: str, user_id: str = LEGACY_USER_ID) -> bool:
         with self.transaction() as conn:
-            cur = conn.execute("DELETE FROM subjects WHERE id=?", (subject_id,))
+            cur = conn.execute("DELETE FROM subjects WHERE user_id=? AND id=?",
+                               (user_id, subject_id))
         return cur.rowcount > 0
 
     @staticmethod
@@ -281,21 +358,21 @@ class Storage:
                        external_id=row["external_id"])
 
     # -- work items -------------------------------------------------------
-    def upsert_work_item(self, item: WorkItem) -> WorkItem:
-        if self.get_subject(item.subject_id) is None:
+    def upsert_work_item(self, item: WorkItem, user_id: str = LEGACY_USER_ID) -> WorkItem:
+        if self.get_subject(item.subject_id, user_id) is None:
             raise ValidationError(f"unknown subject_id: {item.subject_id}")
         existing = None
         if item.external_id:
-            existing = self.find_work_item_by_external(item.source, item.external_id)
+            existing = self.find_work_item_by_external(item.source, item.external_id, user_id)
         item_id = existing.id if existing else item.id
         created = item.created_at or (existing.created_at if existing else None)
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO work_items(id, subject_id, title, kind, deadline_utc, status,
+                INSERT INTO work_items(user_id, id, subject_id, title, kind, deadline_utc, status,
                     description, source, external_id, created_at_utc, updated_at_utc)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id, id) DO UPDATE SET
                     subject_id=excluded.subject_id, title=excluded.title, kind=excluded.kind,
                     deadline_utc=excluded.deadline_utc, status=excluded.status,
                     description=excluded.description, source=excluded.source,
@@ -303,39 +380,43 @@ class Storage:
                     created_at_utc=COALESCE(work_items.created_at_utc, excluded.created_at_utc),
                     updated_at_utc=excluded.updated_at_utc
                 """,
-                (item_id, item.subject_id, item.title, item.kind.value,  # type: ignore[union-attr]
+                (user_id, item_id, item.subject_id, item.title, item.kind.value,  # type: ignore[union-attr]
                  _iso(item.deadline), item.status.value, item.description,  # type: ignore[union-attr,arg-type]
                  item.source, item.external_id, _iso(created), _iso(item.updated_at)),  # type: ignore[arg-type]
             )
-        result = self.get_work_item(item_id)
+        result = self.get_work_item(item_id, user_id)
         assert result is not None
         return result
 
-    def get_work_item(self, item_id: str) -> Optional[WorkItem]:
-        row = self._conn.execute("SELECT * FROM work_items WHERE id=?", (item_id,)).fetchone()
-        return self._item_from_row(row) if row else None
-
-    def find_work_item_by_external(self, source: str, external_id: str) -> Optional[WorkItem]:
+    def get_work_item(self, item_id: str, user_id: str = LEGACY_USER_ID) -> Optional[WorkItem]:
         row = self._conn.execute(
-            "SELECT * FROM work_items WHERE source=? AND external_id=?", (source, external_id)
-        ).fetchone()
+            "SELECT * FROM work_items WHERE user_id=? AND id=?",
+            (user_id, item_id)).fetchone()
         return self._item_from_row(row) if row else None
 
-    def list_work_items(self, subject_id: Optional[str] = None) -> list[WorkItem]:
+    def find_work_item_by_external(self, source: str, external_id: str,
+                                   user_id: str = LEGACY_USER_ID) -> Optional[WorkItem]:
+        row = self._conn.execute(
+            "SELECT * FROM work_items WHERE user_id=? AND source=? AND external_id=?",
+            (user_id, source, external_id)).fetchone()
+        return self._item_from_row(row) if row else None
+
+    def list_work_items(self, subject_id: Optional[str] = None,
+                        user_id: str = LEGACY_USER_ID) -> list[WorkItem]:
         if subject_id:
             rows = self._conn.execute(
-                "SELECT * FROM work_items WHERE subject_id=? ORDER BY deadline_utc, title, id",
-                (subject_id,),
-            ).fetchall()
+                "SELECT * FROM work_items WHERE user_id=? AND subject_id=? "
+                "ORDER BY deadline_utc, title, id", (user_id, subject_id)).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT * FROM work_items ORDER BY deadline_utc, title, id"
-            ).fetchall()
+                "SELECT * FROM work_items WHERE user_id=? "
+                "ORDER BY deadline_utc, title, id", (user_id,)).fetchall()
         return [self._item_from_row(r) for r in rows]
 
-    def delete_work_item(self, item_id: str) -> bool:
+    def delete_work_item(self, item_id: str, user_id: str = LEGACY_USER_ID) -> bool:
         with self.transaction() as conn:
-            cur = conn.execute("DELETE FROM work_items WHERE id=?", (item_id,))
+            cur = conn.execute("DELETE FROM work_items WHERE user_id=? AND id=?",
+                               (user_id, item_id))
         return cur.rowcount > 0
 
     @staticmethod
@@ -349,40 +430,41 @@ class Storage:
         )
 
     # -- attendance -------------------------------------------------------
-    def upsert_attendance(self, record: AttendanceRecord) -> AttendanceRecord:
-        if self.get_subject(record.subject_id) is None:
+    def upsert_attendance(self, record: AttendanceRecord, user_id: str = LEGACY_USER_ID) -> AttendanceRecord:
+        if self.get_subject(record.subject_id, user_id) is None:
             raise ValidationError(f"unknown subject_id: {record.subject_id}")
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO attendance(subject_id, total_classes, present_classes,
+                INSERT INTO attendance(user_id, subject_id, total_classes, present_classes,
                     absent_classes, source, external_id, updated_at_utc)
-                VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(subject_id) DO UPDATE SET
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id, subject_id) DO UPDATE SET
                     total_classes=excluded.total_classes,
                     present_classes=excluded.present_classes,
                     absent_classes=excluded.absent_classes,
                     source=excluded.source, external_id=excluded.external_id,
                     updated_at_utc=excluded.updated_at_utc
                 """,
-                (record.subject_id, record.total_classes, record.present_classes,
+                (user_id, record.subject_id, record.total_classes, record.present_classes,
                  record.absent_classes, record.source, record.external_id,
                  _iso(record.updated_at)),  # type: ignore[arg-type]
             )
-        result = self.get_attendance(record.subject_id)
+        result = self.get_attendance(record.subject_id, user_id)
         assert result is not None
         return result
 
-    def get_attendance(self, subject_id: str) -> Optional[AttendanceRecord]:
+    def get_attendance(self, subject_id: str, user_id: str = LEGACY_USER_ID) -> Optional[AttendanceRecord]:
         row = self._conn.execute(
-            "SELECT * FROM attendance WHERE subject_id=?", (subject_id,)
-        ).fetchone()
+            "SELECT * FROM attendance WHERE user_id=? AND subject_id=?",
+            (user_id, subject_id)).fetchone()
         return self._attendance_from_row(row) if row else None
 
-    def list_attendance(self) -> list[AttendanceRecord]:
+    def list_attendance(self, user_id: str = LEGACY_USER_ID) -> list[AttendanceRecord]:
         rows = self._conn.execute(
-            "SELECT a.* FROM attendance a JOIN subjects s ON s.id=a.subject_id ORDER BY s.name"
-        ).fetchall()
+            "SELECT a.* FROM attendance a JOIN subjects s "
+            "ON s.user_id=a.user_id AND s.id=a.subject_id "
+            "WHERE a.user_id=? ORDER BY s.name", (user_id,)).fetchall()
         return [self._attendance_from_row(r) for r in rows]
 
     @staticmethod
@@ -395,7 +477,7 @@ class Storage:
         )
 
     # -- settings ---------------------------------------------------------
-    def save_settings(self, settings: UserSettings) -> UserSettings:
+    def save_settings(self, settings: UserSettings, user_id: str = LEGACY_USER_ID) -> UserSettings:
         payload = {
             "attendance_threshold": settings.attendance_threshold,
             "reminder_offsets_seconds": list(settings.reminder_offsets_seconds),
@@ -406,14 +488,15 @@ class Storage:
         }
         with self.transaction() as conn:
             conn.execute(
-                "INSERT INTO settings(id, payload_json) VALUES(1, ?) "
-                "ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json",
-                (json.dumps(payload),),
+                "INSERT INTO settings(user_id, payload_json) VALUES(?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET payload_json=excluded.payload_json",
+                (user_id, json.dumps(payload)),
             )
-        return self.load_settings()
+        return self.load_settings(user_id)
 
-    def load_settings(self) -> UserSettings:
-        row = self._conn.execute("SELECT payload_json FROM settings WHERE id=1").fetchone()
+    def load_settings(self, user_id: str = LEGACY_USER_ID) -> UserSettings:
+        row = self._conn.execute(
+            "SELECT payload_json FROM settings WHERE user_id=?", (user_id,)).fetchone()
         if row is None:
             return UserSettings()
         data = json.loads(row["payload_json"])
@@ -421,24 +504,29 @@ class Storage:
         return UserSettings(**data)
 
     # -- notification log -------------------------------------------------
-    def notification_already_sent(self, dedupe_key: str) -> bool:
+    def notification_already_sent(self, dedupe_key: str,
+                                  user_id: str = LEGACY_USER_ID) -> bool:
         row = self._conn.execute(
-            "SELECT 1 FROM notification_log WHERE dedupe_key=?", (dedupe_key,)
-        ).fetchone()
+            "SELECT 1 FROM notification_log WHERE user_id=? AND dedupe_key=?",
+            (user_id, dedupe_key)).fetchone()
         return row is not None
 
-    def sent_notification_keys(self) -> set[str]:
-        rows = self._conn.execute("SELECT dedupe_key FROM notification_log").fetchall()
+    def sent_notification_keys(self, user_id: str = LEGACY_USER_ID) -> set[str]:
+        rows = self._conn.execute(
+            "SELECT dedupe_key FROM notification_log WHERE user_id=?",
+            (user_id,)).fetchall()
         return {str(r["dedupe_key"]) for r in rows}
 
     def mark_notification_sent(self, dedupe_key: str, kind: str, title: str,
-                               body: str, fired_at: datetime) -> bool:
+                               body: str, fired_at: datetime,
+                               user_id: str = LEGACY_USER_ID) -> bool:
         """Insert a fired notification; False if it was already recorded."""
         with self.transaction() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO notification_log"
-                "(dedupe_key, kind, title, body, fired_at_utc) VALUES(?,?,?,?,?)",
-                (dedupe_key, kind, title, body, _iso(fired_at)),
+                "(user_id, dedupe_key, kind, title, body, fired_at_utc) "
+                "VALUES(?,?,?,?,?,?)",
+                (user_id, dedupe_key, kind, title, body, _iso(fired_at)),
             )
         return cur.rowcount > 0
 
@@ -538,18 +626,29 @@ class Storage:
                 (_iso(at), actor, event, json.dumps(detail or {})))
             return int(cur.lastrowid)
 
-    def list_audit(self, event: Optional[str] = None) -> list[dict]:
+    def list_audit(self, event: Optional[str] = None, limit: int = 200) -> list[dict]:
         if event:
             rows = self._conn.execute(
-                "SELECT * FROM audit_log WHERE event=? ORDER BY id", (event,)).fetchall()
+                "SELECT * FROM audit_log WHERE event=? ORDER BY id DESC LIMIT ?",
+                (event, int(limit))).fetchall()
         else:
-            rows = self._conn.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
+                (int(limit),)).fetchall()
         out = []
         for row in rows:
             item = dict(row)
             item["detail"] = json.loads(item.pop("detail_json") or "{}")
             out.append(item)
         return out
+
+    def user_data_counts(self, user_id: str) -> dict:
+        q = lambda sql: int(self._conn.execute(sql, (user_id,)).fetchone()[0])
+        return {
+            "subjects": q("SELECT COUNT(*) FROM subjects WHERE user_id=?"),
+            "work_items": q("SELECT COUNT(*) FROM work_items WHERE user_id=?"),
+            "attendance": q("SELECT COUNT(*) FROM attendance WHERE user_id=?"),
+        }
 
     def table_columns(self) -> dict[str, list[str]]:
         """Schema introspection (used by security tests: no credential columns)."""

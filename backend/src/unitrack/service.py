@@ -28,7 +28,8 @@ from .notifications import (
     due_deadline_notifications,
     new_item_notifications,
 )
-from .storage import Storage
+from .repositories import StudentDataRepository
+from .storage import LEGACY_USER_ID, Storage
 
 Clock = Callable[[], datetime]
 
@@ -77,6 +78,10 @@ class ImportResult:
 class UniTrackService:
     def __init__(self, db_path: str | Path = ":memory:", clock: Clock = _utc_now) -> None:
         self.storage = Storage(db_path)
+        # Database pipeline: services talk to repositories, repositories
+        # own the SQL.  Swapping the frontend or this service layer does
+        # not touch the pipeline underneath.
+        self.data = StudentDataRepository(self.storage)
         self.clock = clock
 
     def close(self) -> None:
@@ -102,37 +107,40 @@ class UniTrackService:
         return require_aware(self.clock(), "clock")
 
     # -- settings ---------------------------------------------------------
-    def get_settings(self) -> UserSettings:
-        return self.storage.load_settings()
+    def get_settings(self, user_id: str = LEGACY_USER_ID) -> UserSettings:
+        return self.storage.load_settings(user_id)
 
-    def update_settings(self, settings: UserSettings) -> UserSettings:
-        return self.storage.save_settings(settings)
+    def update_settings(self, settings: UserSettings,
+                        user_id: str = LEGACY_USER_ID) -> UserSettings:
+        return self.storage.save_settings(settings, user_id)
 
     # -- manual CRUD ------------------------------------------------------
-    def add_subject(self, subject: Subject) -> Subject:
-        result = self.storage.upsert_subject(subject)
-        self.storage.touch_last_updated(self.now())
+    def add_subject(self, subject: Subject, user_id: str = LEGACY_USER_ID) -> Subject:
+        result = self.storage.upsert_subject(subject, user_id)
+        self.storage.touch_last_updated(self.now(), user_id=user_id)
         return result
 
-    def add_work_item(self, item: WorkItem) -> WorkItem:
+    def add_work_item(self, item: WorkItem, user_id: str = LEGACY_USER_ID) -> WorkItem:
         now = self.now()
         if item.created_at is None:
             item.created_at = now
         item.updated_at = now
-        result = self.storage.upsert_work_item(item)
-        self.storage.touch_last_updated(now)
+        result = self.storage.upsert_work_item(item, user_id)
+        self.storage.touch_last_updated(now, user_id=user_id)
         return result
 
-    def set_attendance(self, record: AttendanceRecord) -> AttendanceRecord:
+    def set_attendance(self, record: AttendanceRecord,
+                       user_id: str = LEGACY_USER_ID) -> AttendanceRecord:
         record.updated_at = self.now()
-        result = self.storage.upsert_attendance(record)
-        self.storage.touch_last_updated(self.now())
+        result = self.storage.upsert_attendance(record, user_id)
+        self.storage.touch_last_updated(self.now(), user_id=user_id)
         return result
 
-    def list_subjects(self) -> list[Subject]:
-        return self.storage.list_subjects()
+    def list_subjects(self, user_id: str = LEGACY_USER_ID) -> list[Subject]:
+        return self.data.subjects(user_id)
 
-    def set_work_item_status(self, item_id: str, status: str) -> dict:
+    def set_work_item_status(self, item_id: str, status: str,
+                             user_id: str = LEGACY_USER_ID) -> dict:
         """Mark one work item submitted, or undo that back to pending.
 
         Only ``pending``/``submitted`` are accepted: ``missed`` is derived
@@ -147,15 +155,15 @@ class UniTrackService:
         if new_status is WorkStatus.MISSED:
             raise ValidationError(
                 "status 'missed' is derived from the deadline and cannot be set")
-        item = self.storage.get_work_item(item_id)
+        item = self.storage.get_work_item(item_id, user_id)
         if item is None:
             raise ValidationError(f"unknown work item id: {item_id}")
         item.status = new_status
         item.updated_at = self.now()
-        saved = self.storage.upsert_work_item(item)
-        self.storage.touch_last_updated(self.now())
-        subjects = {s.id: s for s in self.storage.list_subjects()}
-        return self._item_view(saved, subjects, self.now(), self.get_settings())
+        saved = self.storage.upsert_work_item(item, user_id)
+        self.storage.touch_last_updated(self.now(), user_id=user_id)
+        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        return self._item_view(saved, subjects, self.now(), self.get_settings(user_id))
 
     # -- views ------------------------------------------------------------
     def _item_view(self, item: WorkItem, subjects: dict[str, Subject],
@@ -181,21 +189,22 @@ class UniTrackService:
         }
 
     def assignments(self, now: Optional[datetime] = None,
-                    include_submitted: bool = True) -> list[dict]:
+                    include_submitted: bool = True,
+                    user_id: str = LEGACY_USER_ID) -> list[dict]:
         """All work items, nearest deadline first (pending/missed/submitted)."""
         now_utc = require_aware(now, "now") if now else self.now()
-        settings = self.get_settings()
-        subjects = {s.id: s for s in self.storage.list_subjects()}
-        items = self.storage.list_work_items()
+        settings = self.get_settings(user_id)
+        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        items = self.data.work_items(user_id)
         if not include_submitted:
             items = [i for i in items if effective_status(i, now_utc) is not WorkStatus.SUBMITTED]
         return [self._item_view(i, subjects, now_utc, settings) for i in items]
 
-    def attendance_report(self) -> list[dict]:
-        settings = self.get_settings()
-        subjects = {s.id: s for s in self.storage.list_subjects()}
+    def attendance_report(self, user_id: str = LEGACY_USER_ID) -> list[dict]:
+        settings = self.get_settings(user_id)
+        subjects = {s.id: s for s in self.data.subjects(user_id)}
         report = []
-        for record in self.storage.list_attendance():
+        for record in self.data.attendance(user_id):
             summary = summarise_attendance(record, settings)
             row = summary.to_dict()
             subject = subjects.get(record.subject_id)
@@ -213,7 +222,8 @@ class UniTrackService:
                 report.append(row)
         return sorted(report, key=lambda r: r["subject_name"].lower())
 
-    def dashboard(self, now: Optional[datetime] = None) -> dict:
+    def dashboard(self, now: Optional[datetime] = None,
+                  user_id: str = LEGACY_USER_ID) -> dict:
         """Home-screen aggregation.
 
         * ``overdue``: pending items whose deadline has passed (now Missed).
@@ -223,9 +233,9 @@ class UniTrackService:
         * ``pending``: every pending item, nearest deadline first.
         """
         now_utc = require_aware(now, "now") if now else self.now()
-        settings = self.get_settings()
-        subjects = {s.id: s for s in self.storage.list_subjects()}
-        items = self.storage.list_work_items()
+        settings = self.get_settings(user_id)
+        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        items = self.data.work_items(user_id)
 
         local_now = now_utc.astimezone(settings.timezone)
         today = local_now.date()
@@ -248,7 +258,7 @@ class UniTrackService:
                 elif local_deadline <= week_end_local:
                     week_items.append(view)
 
-        last_updated = self.storage.last_updated()
+        last_updated = self.storage.last_updated(user_id=user_id)
         return {
             "generated_at_utc": now_utc.isoformat(),
             "timezone": settings.timezone_name,
@@ -258,21 +268,22 @@ class UniTrackService:
             "today": today_items,
             "this_week": week_items,
             "pending": pending,
-            "attendance": self.attendance_report(),
+            "attendance": self.attendance_report(user_id),
         }
 
     # -- notifications ----------------------------------------------------
     def due_notifications(self, now: Optional[datetime] = None,
                           mark_sent: bool = False,
-                          new_items: Optional[list[WorkItem]] = None) -> list[Notification]:
+                          new_items: Optional[list[WorkItem]] = None,
+                          user_id: str = LEGACY_USER_ID) -> list[Notification]:
         now_utc = require_aware(now, "now") if now else self.now()
-        settings = self.get_settings()
-        subjects = {s.id: s for s in self.storage.list_subjects()}
-        sent = self.storage.sent_notification_keys()
+        settings = self.get_settings(user_id)
+        subjects = {s.id: s for s in self.data.subjects(user_id)}
+        sent = self.storage.sent_notification_keys(user_id)
         notifications = due_deadline_notifications(
-            self.storage.list_work_items(), subjects, settings, now_utc, sent)
+            self.data.work_items(user_id), subjects, settings, now_utc, sent)
         notifications += attendance_notifications(
-            self.storage.list_attendance(), subjects, settings, now_utc, sent)
+            self.data.attendance(user_id), subjects, settings, now_utc, sent)
         if new_items:
             notifications += new_item_notifications(new_items, subjects, settings, now_utc, sent)
         notifications.sort(key=lambda n: (n.due_at, n.dedupe_key))
@@ -280,15 +291,17 @@ class UniTrackService:
             for notification in notifications:
                 self.storage.mark_notification_sent(
                     notification.dedupe_key, notification.kind,
-                    notification.title, notification.body, now_utc)
+                    notification.title, notification.body, now_utc,
+                    user_id=user_id)
         return notifications
 
     def mark_notifications_sent(self, notifications: list[Notification],
-                                now: Optional[datetime] = None) -> int:
+                                now: Optional[datetime] = None,
+                                user_id: str = LEGACY_USER_ID) -> int:
         now_utc = require_aware(now, "now") if now else self.now()
         return sum(
             1 for n in notifications
-            if self.storage.mark_notification_sent(n.dedupe_key, n.kind, n.title, n.body, now_utc)
+            if self.storage.mark_notification_sent(n.dedupe_key, n.kind, n.title, n.body, now_utc, user_id=user_id)
         )
 
     # -- sync / import ----------------------------------------------------
@@ -298,7 +311,8 @@ class UniTrackService:
         return f"{source}-{digest}"
 
     def import_snapshot(self, snapshot: SourceSnapshot,
-                        now: Optional[datetime] = None) -> ImportResult:
+                        now: Optional[datetime] = None,
+                        user_id: str = LEGACY_USER_ID) -> ImportResult:
         """Validate then import a snapshot atomically-ish with dedupe/diff.
 
         Re-importing the same snapshot creates nothing new.  Changed titles,
@@ -309,23 +323,24 @@ class UniTrackService:
         snapshot.validate()
         # Stale replay guard: an old snapshot must not regress newer data.
         fetched_at = snapshot.fetched_at or now_utc
-        previous = self.storage.last_updated(source=snapshot.source)
+        previous = self.storage.last_updated(source=snapshot.source, user_id=user_id)
         if previous is not None and fetched_at < previous:
             raise ValidationError(
                 f"stale snapshot for {snapshot.source}: fetched "
                 f"{fetched_at.isoformat()} before last import "
                 f"{previous.isoformat()}; refusing to regress data")
         with self.storage.atomic():
-            return self._import_snapshot_inner(snapshot, now_utc)
+            return self._import_snapshot_inner(snapshot, now_utc, user_id)
 
     def _import_snapshot_inner(self, snapshot: SourceSnapshot,
-                               now_utc: datetime) -> ImportResult:
+                               now_utc: datetime,
+                               user_id: str = LEGACY_USER_ID) -> ImportResult:
         result = ImportResult(source=snapshot.source)
 
         subject_id_by_external: dict[str, str] = {}
         for source_subject in snapshot.subjects:
             existing = self.storage.find_subject_by_external(
-                snapshot.source, source_subject.external_id)
+                snapshot.source, source_subject.external_id, user_id)
             subject = Subject(
                 id=existing.id if existing else self._stable_id(
                     snapshot.source, "subject:" + source_subject.external_id),
@@ -333,7 +348,7 @@ class UniTrackService:
                 teacher=source_subject.teacher, source=snapshot.source,
                 external_id=source_subject.external_id,
             )
-            saved = self.storage.upsert_subject(subject)
+            saved = self.storage.upsert_subject(subject, user_id)
             subject_id_by_external[source_subject.external_id] = saved.id
             if existing is None:
                 result.subjects_created += 1
@@ -344,7 +359,7 @@ class UniTrackService:
         def resolve_subject(external_id: str) -> str:
             if external_id in subject_id_by_external:
                 return subject_id_by_external[external_id]
-            existing = self.storage.find_subject_by_external(snapshot.source, external_id)
+            existing = self.storage.find_subject_by_external(snapshot.source, external_id, user_id)
             if existing is None:
                 raise ValidationError(
                     f"snapshot references unknown subject external_id: {external_id}")
@@ -353,7 +368,7 @@ class UniTrackService:
 
         for source_item in snapshot.work_items:
             existing = self.storage.find_work_item_by_external(
-                snapshot.source, source_item.external_id)
+                snapshot.source, source_item.external_id, user_id)
             item = WorkItem(
                 id=existing.id if existing else self._stable_id(
                     snapshot.source, "item:" + source_item.external_id),
@@ -365,7 +380,7 @@ class UniTrackService:
                 created_at=existing.created_at if existing else now_utc,
                 updated_at=now_utc,
             )
-            saved = self.storage.upsert_work_item(item)
+            saved = self.storage.upsert_work_item(item, user_id)
             if existing is None:
                 result.items_created += 1
                 result.new_items.append(saved)
@@ -390,21 +405,23 @@ class UniTrackService:
                 external_id=source_attendance.external_id,
                 updated_at=now_utc,
             )
-            self.storage.upsert_attendance(record)
+            self.storage.upsert_attendance(record, user_id)
             result.attendance_updated += 1
 
         fetched_at = snapshot.fetched_at or now_utc
-        self.storage.touch_last_updated(fetched_at, source=snapshot.source)
-        self.storage.touch_last_updated(now_utc)
+        self.storage.touch_last_updated(fetched_at, source=snapshot.source,
+                                        user_id=user_id)
+        self.storage.touch_last_updated(now_utc, user_id=user_id)
         return result
 
-    def sync(self, adapter: SourceAdapter, now: Optional[datetime] = None) -> ImportResult:
+    def sync(self, adapter: SourceAdapter, now: Optional[datetime] = None,
+             user_id: str = LEGACY_USER_ID) -> ImportResult:
         now_utc = require_aware(now, "now") if now else self.now()
         try:
             snapshot = adapter.fetch_snapshot()
             if snapshot.source != adapter.source:
                 raise ValidationError("adapter returned a snapshot for a different source")
-            result = self.import_snapshot(snapshot, now=now_utc)
+            result = self.import_snapshot(snapshot, now=now_utc, user_id=user_id)
         except Exception as exc:
             self.storage.record_sync_run(adapter.source, now_utc, self.now(),
                                          "failed", {"error": str(exc)})

@@ -116,6 +116,12 @@ class ParserConfig:
     timezone_name: str = "Asia/Karachi"
     work_table: TableSpec | None = None
     attendance_table: TableSpec | None = None
+    # Portals that split work/attendance over several differently-shaped
+    # tables (e.g. separate assignment and quiz tables) get one spec per
+    # distinct header signature; work_table/attendance_table stay first
+    # for backward compatibility with configs saved before this existed.
+    extra_work_tables: list[TableSpec] = field(default_factory=list)
+    extra_attendance_tables: list[TableSpec] = field(default_factory=list)
     # Card mode (data-* attributes), as in examples/portal_a.html.
     card_mode: bool = False
     warnings: list[str] = field(default_factory=list)
@@ -128,6 +134,9 @@ class ParserConfig:
             "work_table": self.work_table.to_dict() if self.work_table else None,
             "attendance_table": (self.attendance_table.to_dict()
                                  if self.attendance_table else None),
+            "extra_work_tables": [t.to_dict() for t in self.extra_work_tables],
+            "extra_attendance_tables": [
+                t.to_dict() for t in self.extra_attendance_tables],
             "card_mode": self.card_mode,
             "warnings": self.warnings,
         }
@@ -138,8 +147,12 @@ class ParserConfig:
             raise ValidationError("parser config must be an object")
         if data.get("config_version", CONFIG_VERSION) != CONFIG_VERSION:
             raise ValidationError("unsupported parser config version")
-        for spec_key in ("work_table", "attendance_table"):
-            spec = data.get(spec_key)
+        spec_dicts = [data.get("work_table"), data.get("attendance_table")]
+        spec_dicts += list(data.get("extra_work_tables") or [])
+        spec_dicts += list(data.get("extra_attendance_tables") or [])
+        if len(spec_dicts) > 22:
+            raise ValidationError("parser config has too many tables")
+        for spec in spec_dicts:
             if not spec:
                 continue
             header_len = len(spec.get("header_signature") or [])
@@ -164,6 +177,11 @@ class ParserConfig:
                         if data.get("work_table") else None),
             attendance_table=(TableSpec.from_dict(data["attendance_table"])
                               if data.get("attendance_table") else None),
+            extra_work_tables=[TableSpec.from_dict(t) for t in
+                               (data.get("extra_work_tables") or [])],
+            extra_attendance_tables=[TableSpec.from_dict(t) for t in
+                                     (data.get("extra_attendance_tables")
+                                      or [])],
             card_mode=bool(data.get("card_mode")),
             warnings=list(data.get("warnings") or []),
         )
@@ -197,6 +215,11 @@ def _roles_for_header(header: list[str]) -> dict[str, int]:
         if roles.get("external_id") == index and cell in ("sr", "s no", "serial"):
             del roles["external_id"]
     return roles
+
+
+def table_roles(header: list[str]) -> dict[str, int]:
+    """Public wrapper: column roles for a normalised table header."""
+    return _roles_for_header(header)
 
 
 def _infer_date_format(cells: list[str]) -> str | None:
@@ -234,19 +257,25 @@ def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
 
             is_attendance = "total" in roles and ("present" in roles or "absent" in roles)
             is_work = "deadline" in roles and "title" in roles
-            if is_attendance and config.attendance_table is not None:
-                config.warnings.append(
-                    "multiple attendance tables found; using the first -- "
-                    "student confirmation must check subjects")
-            if is_attendance and config.attendance_table is None:
+            known_attendance = [config.attendance_table,
+                                *config.extra_attendance_tables]
+            if is_attendance and not any(
+                    t is not None and t.header_signature == header
+                    for t in known_attendance):
                 if "subject" not in roles and "subject_name" not in roles:
                     config.warnings.append("attendance table has no subject column")
-                    continue
-                config.attendance_table = TableSpec(
-                    header_signature=header, columns=roles)
-            if is_work and config.work_table is not None and not is_attendance:
-                config.warnings.append("multiple work tables found; using the first")
-            if is_work and config.work_table is None:
+                elif config.attendance_table is None:
+                    config.attendance_table = TableSpec(
+                        header_signature=header, columns=roles)
+                else:
+                    # Differently-shaped second attendance table: keep it
+                    # as an extra spec instead of silently dropping rows.
+                    config.extra_attendance_tables.append(TableSpec(
+                        header_signature=header, columns=roles))
+            known_work = [config.work_table, *config.extra_work_tables]
+            if is_work and not any(
+                    t is not None and t.header_signature == header
+                    for t in known_work):
                 deadline_cells = [r[roles["deadline"]] for r in rows
                                   if len(r) > roles["deadline"]]
                 fmt = _infer_date_format(deadline_cells)
@@ -283,9 +312,13 @@ def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
                                 config.warnings.append(f"unknown kind word: {word!r}")
                 if "subject" not in roles and "subject_name" not in roles:
                     config.warnings.append("work table has no subject column")
-                config.work_table = TableSpec(
+                spec = TableSpec(
                     header_signature=header, columns=roles, date_format=fmt,
                     status_map=status_map, kind_map=kind_map)
+                if config.work_table is None:
+                    config.work_table = spec
+                else:
+                    config.extra_work_tables.append(spec)
 
     # Card mode detection (data-course / data-work attributes).
     for html in pages.values():
@@ -311,12 +344,16 @@ def infer_parser_config(html_pages: dict[str, str] | str, *, source: str,
 # Sandboxed config interpreter
 # ---------------------------------------------------------------------------
 
-def _find_table(tables: list[list[list[str]]], spec: TableSpec) -> list[list[str]]:
-    for table in tables:
-        if table and [normalise_header(c) for c in table[0]] == spec.header_signature:
-            return table
-    raise AdapterLayoutError(
-        f"table with headers {spec.header_signature!r} not found; layout changed?")
+def _find_tables(tables: list[list[list[str]]],
+                 spec: TableSpec) -> list[list[list[str]]]:
+    """Every table matching the spec (work may be split across pages)."""
+    found = [t for t in tables
+             if t and [normalise_header(c) for c in t[0]] == spec.header_signature]
+    if not found:
+        raise AdapterLayoutError(
+            f"table with headers {spec.header_signature!r} not found; "
+            "layout changed?")
+    return found
 
 
 def _cell(row: list[str], columns: dict[str, int], role: str) -> str:
@@ -358,7 +395,36 @@ def run_parser_config(config: ParserConfig,
 
     subjects: dict[str, SourceSubject] = {}
     items: list[SourceWorkItem] = []
+    item_by_id: dict[str, SourceWorkItem] = {}
     attendance: list[SourceAttendance] = []
+    attendance_by_subject: dict[str, SourceAttendance] = {}
+
+    def add_item(item: SourceWorkItem) -> None:
+        existing = item_by_id.get(item.external_id)
+        if existing is not None:
+            same = (existing.subject_external_id, existing.title,
+                    existing.kind, existing.deadline, existing.status) == (
+                        item.subject_external_id, item.title, item.kind,
+                        item.deadline, item.status)
+            if not same:
+                raise AdapterLayoutError(
+                    f"conflicting rows for work item {item.external_id!r}; "
+                    "refusing to guess which is right")
+            return
+        item_by_id[item.external_id] = item
+        items.append(item)
+
+    def add_attendance(record: SourceAttendance) -> None:
+        existing = attendance_by_subject.get(record.subject_external_id)
+        if existing is not None:
+            if (existing.total_classes, existing.present_classes) != (
+                    record.total_classes, record.present_classes):
+                raise AdapterLayoutError(
+                    "conflicting attendance numbers for "
+                    f"{record.subject_external_id!r}; refusing to guess")
+            return
+        attendance_by_subject[record.subject_external_id] = record
+        attendance.append(record)
 
     if config.card_mode:
         from .portal_parsers import parse_portal_a
@@ -368,70 +434,72 @@ def run_parser_config(config: ParserConfig,
             except AdapterLayoutError:
                 continue
             for s in snap.subjects:
-                subjects[s.external_id] = s
-            items.extend(snap.work_items)
-            attendance.extend(snap.attendance)
+                subjects.setdefault(s.external_id, s)
+            for item in snap.work_items:
+                add_item(item)
+            for record in snap.attendance:
+                add_attendance(record)
 
-    if config.attendance_table is not None:
-        spec = config.attendance_table
-        table = _find_table(tables, spec)
-        for row in table[1:]:
-            if not any(c.strip() for c in row):
-                continue
-            code, name = _subject_code_name(row, spec.columns)
-            subjects.setdefault(code, SourceSubject(code, name, code=code))
-            total = _int(_cell(row, spec.columns, "total"), "total")
-            if "present" in spec.columns:
-                present = _int(_cell(row, spec.columns, "present"), "present")
-                absent = (_int(_cell(row, spec.columns, "absent"), "absent")
-                          if "absent" in spec.columns else total - present)
-            else:
-                absent = _int(_cell(row, spec.columns, "absent"), "absent")
-                present = total - absent
-            if present < 0 or absent < 0 or present > total:
-                raise AdapterLayoutError(
-                    f"attendance numbers impossible for {code}: "
-                    f"total={total} present={present} absent={absent}")
-            # Card mode may already have supplied this subject's attendance.
-            if any(a.subject_external_id == code for a in attendance):
-                continue
-            attendance.append(SourceAttendance(
-                code, total_classes=total, present_classes=present,
-                absent_classes=absent))
+    attendance_specs = ([config.attendance_table]
+                        if config.attendance_table else [])
+    attendance_specs += config.extra_attendance_tables
+    for spec in attendance_specs:
+        for table in _find_tables(tables, spec):
+            for row in table[1:]:
+                if not any(c.strip() for c in row):
+                    continue
+                code, name = _subject_code_name(row, spec.columns)
+                subjects.setdefault(code, SourceSubject(code, name, code=code))
+                total = _int(_cell(row, spec.columns, "total"), "total")
+                if "present" in spec.columns:
+                    present = _int(_cell(row, spec.columns, "present"), "present")
+                    absent = (_int(_cell(row, spec.columns, "absent"), "absent")
+                              if "absent" in spec.columns else total - present)
+                else:
+                    absent = _int(_cell(row, spec.columns, "absent"), "absent")
+                    present = total - absent
+                if present < 0 or absent < 0 or present > total:
+                    raise AdapterLayoutError(
+                        f"attendance numbers impossible for {code}: "
+                        f"total={total} present={present} absent={absent}")
+                add_attendance(SourceAttendance(
+                    code, total_classes=total, present_classes=present,
+                    absent_classes=absent))
 
-    if config.work_table is not None:
-        spec = config.work_table
-        table = _find_table(tables, spec)
-        for row in table[1:]:
-            if not any(c.strip() for c in row):
-                continue
-            code, name = _subject_code_name(row, spec.columns)
-            subjects.setdefault(code, SourceSubject(code, name, code=code))
-            title = _cell(row, spec.columns, "title")
-            external_id = (_cell(row, spec.columns, "external_id")
-                           if "external_id" in spec.columns
-                           else f"{code}:{title}:{_cell(row, spec.columns, 'deadline')}")
-            kind_word = (_cell(row, spec.columns, "kind").lower()
-                         if "kind" in spec.columns else "assignment")
-            kind = spec.kind_map.get(kind_word) or KIND_SYNONYMS.get(kind_word)
-            if kind is None:
-                raise AdapterLayoutError(f"unknown kind word {kind_word!r}")
-            status_word = (_cell(row, spec.columns, "status").lower()
-                           if "status" in spec.columns else "pending")
-            status = spec.status_map.get(status_word) or STATUS_SYNONYMS.get(status_word)
-            if status is None:
-                raise AdapterLayoutError(f"unknown status word {status_word!r}")
-            raw_deadline = _cell(row, spec.columns, "deadline")
-            fmt = spec.date_format
-            if fmt is None:
-                raise AdapterLayoutError(
-                    f"no single deadline format inferred; refusing {raw_deadline!r}")
-            try:
-                deadline = datetime.strptime(raw_deadline, fmt).replace(tzinfo=tz)
-            except ValueError as exc:
-                raise AdapterLayoutError(f"unreadable deadline {raw_deadline!r}") from exc
-            items.append(SourceWorkItem(
-                external_id, code, title, kind, deadline, status=status))
+    work_specs = [config.work_table] if config.work_table else []
+    work_specs += config.extra_work_tables
+    for spec in work_specs:
+        for table in _find_tables(tables, spec):
+            for row in table[1:]:
+                if not any(c.strip() for c in row):
+                    continue
+                code, name = _subject_code_name(row, spec.columns)
+                subjects.setdefault(code, SourceSubject(code, name, code=code))
+                title = _cell(row, spec.columns, "title")
+                external_id = (_cell(row, spec.columns, "external_id")
+                               if "external_id" in spec.columns
+                               else f"{code}:{title}:{_cell(row, spec.columns, 'deadline')}")
+                kind_word = (_cell(row, spec.columns, "kind").lower()
+                             if "kind" in spec.columns else "assignment")
+                kind = spec.kind_map.get(kind_word) or KIND_SYNONYMS.get(kind_word)
+                if kind is None:
+                    raise AdapterLayoutError(f"unknown kind word {kind_word!r}")
+                status_word = (_cell(row, spec.columns, "status").lower()
+                               if "status" in spec.columns else "pending")
+                status = spec.status_map.get(status_word) or STATUS_SYNONYMS.get(status_word)
+                if status is None:
+                    raise AdapterLayoutError(f"unknown status word {status_word!r}")
+                raw_deadline = _cell(row, spec.columns, "deadline")
+                fmt = spec.date_format
+                if fmt is None:
+                    raise AdapterLayoutError(
+                        f"no single deadline format inferred; refusing {raw_deadline!r}")
+                try:
+                    deadline = datetime.strptime(raw_deadline, fmt).replace(tzinfo=tz)
+                except ValueError as exc:
+                    raise AdapterLayoutError(f"unreadable deadline {raw_deadline!r}") from exc
+                add_item(SourceWorkItem(
+                    external_id, code, title, kind, deadline, status=status))
 
     if not subjects:
         raise AdapterLayoutError("parser config extracted no subjects; layout changed?")
