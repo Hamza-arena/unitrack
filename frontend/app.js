@@ -132,7 +132,24 @@ let portalError = '';
 let portalBusy = false;
 let portalStep = 0;
 let portalErrorCode = '';
-let portalForm = {uni_name:'',uni_id:'',portal_url:'',username:''};
+let portalForm = {uni_name:'',portal_url:''};
+const superiorPortals = {
+  erp:{label:'ERP attendance',url:'https://erp.superior.edu.pk/web/login'},
+  lms:{label:'LMS assignments & quizzes',url:'https://lms.superior.edu.pk/local/mycustomlogin/index.php'}
+};
+function importedPortal(url){
+  return (enrollment.origins||[]).some(origin=>new URL(origin).origin===new URL(url).origin);
+}
+function superiorSetup(){
+  if(enrollment.university && enrollment.university!=='superior-university-pk') return '';
+  return `<section class="card review-subjects">
+    <h2>Superior University</h2>
+    <p>Review ERP and LMS separately. Each sign-in uses its own password. Live imports are unverified.</p>
+    ${Object.entries(superiorPortals).map(([id,p])=>
+      menuItem('choose-portal',id,id==='erp'?'attendance':'tasks',p.label,
+        importedPortal(p.url)?'Imported · Review again':new URL(p.url).host)).join('')}
+  </section>`;
+}
 const PORTAL_STEPS = ['Logging in to your portal','Reading subjects, tasks and attendance','Preparing your review'];
 const PORTAL_ERRORS = {
   captcha_or_otp:['CAPTCHA / OTP stop','Your portal asked for a CAPTCHA or OTP, so UniTrack stopped — it never bypasses that. Import manually for this university instead.'],
@@ -457,16 +474,16 @@ function adminPage(){
 
 function portalPage(){
   const r = portalReview;
-  const form = `<section class="card"><h2>Connect your university portal</h2>
-    ${enrollment.university?`<div class="note"><strong>Linked to ${esc(enrollment.university)}</strong>
+  const selectedPortal=Object.values(superiorPortals).find(p=>p.url===portalForm.portal_url);
+  const form = `<section class="card" id="connect-card"><h2>${selectedPortal?selectedPortal.label:'Connect your university portal'}</h2>
+    ${enrollment.university?`<div class="note"><strong>Linked to ${esc(enrollment.origins?.length?enrollment.origins.map(o=>new URL(o).host).join(', '):enrollment.university)}</strong>
       ${enrollment.confirmed?'<p>To switch after a confirmed import, ask an admin to reset your university.</p>':'<button class="link wide" data-cmd="change-university">Change university</button>'}</div>`:''}
-    <p>Enter your portal details once. UniTrack logs in, reads your subjects, tasks and attendance, and shows a review before importing anything.</p>
+    <p>Only connect your own account if your university permits automated access and storage on this device. You can also enter your study plans manually.</p>
     <form id="portal-form">
       <label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="e.g. Superior University Lahore" autocomplete="organization"></label>
-      <label>University ID <small>(generated from the name unless you enter one)</small><input name="uni_id" value="${esc(enrollment.university||portalForm.uni_id)}" placeholder="superior-university-lahore" autocomplete="off" ${enrollment.university?'readonly':''}></label>
       <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>
-      <label>Portal username / email<input name="username" value="${esc(portalForm.username)}" required autocomplete="username"></label>
-      <label>Portal password<input name="password" type="password" required autocomplete="current-password"></label>
+      <label>Portal username / email<input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Portal password<input name="password" type="password" required autocomplete="off"></label>
       ${portalErrorHtml()}
       ${portalProgressHtml()}
       <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy?'Reading your portal…':'Connect & preview'} ${icon('arrow',17)}</button>
@@ -476,11 +493,12 @@ function portalPage(){
     <small class="hint">Your portal password is never saved — it is used for this one login only. If your portal shows a CAPTCHA or OTP, UniTrack stops and you can import manually instead.</small>
   </section>`;
   if(!r) return `<section class="portal-hero"><h1>University portal</h1>
-    <p>One login, and your LMS assignments plus ERP attendance land here — reviewed by you before anything is saved.</p></section>${form}`;
+    <p>Choose a portal below or enter its address. Check the numbers before importing.</p></section>${superiorSetup()}${form}`;
   const names=new Map(r.subjects.map(s=>[s.external_id,s.name]));
   const subjName=id=>names.get(id)||id;
   return `<section class="portal-hero"><h1>Review before import</h1>
     <p>Check these numbers against your ${r.manual?'file':'portal'}. Nothing is saved until you confirm.</p>
+    ${r.portal_origin?`<strong>${esc(portalForm.uni_name)} · ${esc(new URL(r.portal_origin).host)}</strong>`:''}
     <div class="badge-line">
       ${r.manual?'<span class="tag pending">Manual import · Asia/Karachi</span>':`
       <span class="tag safe">Adapter v${esc(r.adapter_version)}</span>
@@ -748,6 +766,13 @@ function tick(){
   if(expired) render();
 }
 const commands = {
+  'choose-portal'(id){
+    if(portalBusy) return;
+    portalForm={uni_name:'Superior University',portal_url:superiorPortals[id].url};
+    portalError='';portalErrorCode='';render();
+    $('#connect-card').scrollIntoView({block:'start'});
+    $('#portal-form [name=username]').focus({preventScroll:true});
+  },
   manual:manualMenu,
   entry:entryForm,
   upload:uploadForm,
@@ -777,7 +802,7 @@ const commands = {
       await api(id?`/admin/users/${encodeURIComponent(id)}/reset-university`:'/portal/change-university',
         {method:'POST',body:JSON.stringify({confirm:true})});
       if(!id||id===currentUser.id){
-        portalForm={uni_name:'',uni_id:'',portal_url:'',username:''};
+        portalForm={uni_name:'',portal_url:''};
         enrollment={}; portalReview=null; portalError=''; portalErrorCode='';
         await loadFromBackend();
       }
@@ -798,10 +823,18 @@ const commands = {
     try{
       await api('/portal/scrape/confirm',{method:'POST',body:JSON.stringify(
         {review_id:portalReview.review_id,acknowledge_extracted:true})});
+      const manual=portalReview.manual;
       portalReview=null; portalError=''; portalErrorCode='';
-      await loadFromBackend();
-      navigate('overview');
-      notify('Reviewed data imported.');
+      const loaded=await loadFromBackend();
+      const other=Object.entries(superiorPortals).find(([,p])=>!importedPortal(p.url));
+      if(loaded&&!manual&&enrollment.university==='superior-university-pk'&&other){
+        portalBusy=false;
+        commands['choose-portal'](other[0]);
+        notify('Import saved. Review the second portal when ready.');
+      }else{
+        navigate('overview');
+        notify(loaded?'Reviewed data imported.':'Import saved. Refresh to load your dashboard.');
+      }
     }catch(error){ portalError=error.message; portalErrorCode=error.code||''; }
     portalBusy=false; if(view==='portal') render();
   },
@@ -826,7 +859,7 @@ const commands = {
     courses=[]; tasks=[]; recomputeEnrolled(); portalReview=null;
     unreadCount=0; events.length=0;
     enrollment={}; portalError=''; portalErrorCode='';
-    portalForm={uni_name:'',uni_id:'',portal_url:'',username:''};
+    portalForm={uni_name:'',portal_url:''};
     navigate('login');
     notify('Signed out.');
   },
@@ -1190,25 +1223,27 @@ document.addEventListener('submit',async e=>{
   if(e.target.id==='portal-form'){
     e.preventDefault();
     const data=Object.fromEntries(new FormData(e.target).entries());
-    portalForm={uni_name:data.uni_name||'',uni_id:data.uni_id,portal_url:data.portal_url||'',username:data.username||''};
-    if(!String(data.uni_id||'').trim())
-      data.uni_id=String(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    portalForm={uni_name:data.uni_name||'',portal_url:data.portal_url||''};
+    const owner=currentUser;
     delete data.uni_name;
     portalBusy=true; portalError=''; portalErrorCode=''; portalStep=0; render();
     const stepTimer=setInterval(()=>{ if(portalStep<2){portalStep++; if(view==='portal'&&!portalReview) render();} },6000);
     try{
       const payload=await api('/portal/scrape',{method:'POST',timeout:120000,body:JSON.stringify(data)});
+      if(owner!==currentUser) return;
       if(payload.route==='manual'){
         portalError=payload.message; portalErrorCode=payload.code;
       }else{
         portalStep=2; portalReview=payload.review;
+        $('#toast').classList.remove('show');
         window.scrollTo(0,0);
       }
     }catch(error){
       portalError=error.name==='AbortError'?'The portal took too long to answer. Nothing was imported — try again.':error.message;
       portalErrorCode=error.code||'';
-    }finally{ clearInterval(stepTimer); data.password=''; }
+    }finally{ clearInterval(stepTimer); data.password='';data.username='';portalBusy=false; }
     portalBusy=false; render();
+    if(view==='portal'&&portalError) $('.portal-alert')?.scrollIntoView({block:'center'});
     return;
   }
   if(!['login-form','signup-form','change-password-form'].includes(e.target.id)) return;

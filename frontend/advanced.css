@@ -87,6 +87,8 @@ dialog[open]{animation:ut-sheet .3s var(--ease) both}
 .stat-tile strong{display:block;font-size:30px;letter-spacing:-.04em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 .review-list{display:grid;gap:0}
 .review-subjects{margin-bottom:var(--gap)}
+#connect-card{scroll-margin-top:85px}
+.portal-hero strong,#connect-card .note{overflow-wrap:anywhere}
 dialog form label,dialog form input,dialog form select{min-width:0;max-width:100%}
 dialog form [role=alert]{overflow-wrap:anywhere}
 .review-actions{display:grid;gap:10px;margin-top:18px}

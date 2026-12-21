@@ -34,7 +34,7 @@ from unitrack.portal_scraper import (
     PortalScraperFlow,
     ReviewError,
 )
-from unitrack.registry import AdapterRegistry
+from unitrack.registry import AdapterRegistry, CampusPortal, PAIRED_PORTALS, portal_key
 from unitrack.service import UniTrackService
 
 NOW = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
@@ -308,6 +308,124 @@ class PendingEnrollmentTests(unittest.TestCase):
         with self.assertRaises(PortalScraperError):
             self.flow.start_scrape("alice", UNI, "https://other.example/login", "student1", FAKE_CREDENTIAL)
         self.assertEqual(len(self.fake.requests), count)
+
+
+class PairedFakePortal(FakePortal):
+    """Public form shapes with synthetic tokens and fake post-login records."""
+    def request(self, method, url, *, data=None, headers=None):
+        host = urllib.parse.urlsplit(url).hostname
+        erp = host.startswith("erp.")
+        if not (erp or host.startswith("lms.")):
+            return super().request(method, url, data=data, headers=headers)
+        login = "/web/login" if erp else "/login/index.php"
+        user_field = "login" if erp else "username"
+        hidden = "csrf_token" if erp else "logintoken"
+        path = urllib.parse.urlsplit(url).path
+        if method == "GET" and path in ("/login", "/web/login", "/local/mycustomlogin/index.php"):
+            body = (f'<form method="post" action="{login}">'
+                    f'<input type="hidden" name="{hidden}" value="fixture">'
+                    f'<input type="text" name="{user_field}">'
+                    '<input type="password" name="password">'
+                    '<button type="submit">Sign in</button></form>')
+            return PortalResponse(200, url, {}, body)
+        if method == "POST":
+            if path != login or data.get(hidden) != "fixture" or not data.get(user_field):
+                raise AssertionError("Wrong form action or fields")
+            data = dict(data, username=data[user_field], csrf_token="csrf-123")
+            url = urllib.parse.urljoin(url, "/login")
+        return super().request(method, url, data=data, headers=headers)
+
+
+class PortalIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.generator = CountingGenerator()
+        self.service, self.reg, self.fake, self.flow = make(
+            fake=PairedFakePortal(), generator=self.generator)
+        self.addCleanup(self.service.close)
+
+    def review(self, name, url=PORTAL, student="alice"):
+        return self.flow.start_from_form(student, {
+            "uni_id": name, "portal_url": url, "username": "student1",
+            "password": FAKE_CREDENTIAL})
+
+    def confirm(self, review):
+        self.flow.confirm_review(review.review_id, student_id=review.student_id,
+                                 acknowledge_extracted=True)
+
+    def test_spelling_default_port_and_query_do_not_fork_adapter(self):
+        first = self.review("Fake School", "https://PORTAL.fake-uni.example:443/login?lang=en")
+        self.confirm(first)
+        second = self.review("fake-school-university", student="bob")
+        self.assertTrue(second.reused_existing)
+        self.assertEqual(first.uni_id, second.uni_id)
+        self.assertEqual(self.generator.calls, 1)
+        self.assertNotIn("lang", first.portal_origin)
+        with self.assertRaises(PortalScraperError):
+            self.review(first.uni_id, "https://different.example/login")
+
+    def test_legacy_confirmed_origin_preserves_adapter_and_rows(self):
+        legacy = self.flow.start_scrape("alice", "former-name", PORTAL, "student1", FAKE_CREDENTIAL)
+        self.confirm(legacy)
+        ids = [s.id for s in self.service.list_subjects("alice")]
+        review = self.review("another-spelling")
+        self.assertEqual(review.uni_id, "former-name")
+        self.confirm(review)
+        self.assertEqual([s.id for s in self.service.list_subjects("alice")], ids)
+        self.assertEqual(self.generator.calls, 1)
+
+    def test_unknown_legacy_origin_cannot_be_claimed_by_name(self):
+        self.reg.enroll("alice", "old-id")
+        with self.assertRaises(PortalScraperError):
+            self.review("old-id")
+        self.assertFalse(self.fake.requests)
+
+    def test_two_explicitly_paired_origins_require_separate_reviews(self):
+        erp, lms = "https://erp.school.example:443", "https://lms.school.example:443"
+        pair = {portal_key(erp): CampusPortal("school", erp, "attendance"),
+                portal_key(lms): CampusPortal("school", lms, "work")}
+        with patch.dict(PAIRED_PORTALS, pair):
+            first = self.review("School", erp+"/login")
+            self.assertEqual(first.counts, {"subjects": 3, "attendance": 3, "work_items": 0})
+            self.confirm(first)
+            self.assertEqual(self.reg.student_uni("alice"), "school")
+            second = self.review("School", lms+"/login")
+            self.assertEqual(second.counts, {"subjects": 3, "attendance": 0, "work_items": 4})
+            self.assertFalse(self.service.assignments(user_id="alice"))
+            self.assertEqual(self.flow.enrollment("alice")["origins"], [erp])
+            with self.assertRaises(ValidationError):
+                self.reg.confirm(first.uni_id, 1, actor="alice", review_id=second.review_id,
+                                 acknowledge_extracted=True)
+            self.confirm(second)
+            self.assertEqual(self.flow.enrollment("alice")["origins"], [erp, lms])
+            self.assertEqual(self.generator.calls, 2)
+            self.assertEqual(len(self.service.list_subjects("alice")), 3)
+            self.assertEqual(len(self.service.storage.list_attendance("alice")), 3)
+            self.assertEqual(len(self.service.assignments(user_id="alice")), 4)
+            with self.assertRaises(PortalScraperError):
+                self.review("School", "https://lookalike.school.example/login")
+            with self.assertRaises(ReviewError):
+                self.flow.reset_university("alice")
+            self.flow.reset_university("alice", admin_id="admin")
+            self.assertFalse(self.service.list_subjects("alice"))
+
+    def test_challenge_cannot_be_retried_by_renaming_school(self):
+        self.fake.captcha = True
+        with self.assertRaises(CaptchaOtpError):
+            self.review("School")
+        with self.assertRaises(CaptchaOtpError):
+            self.review("Other spelling")
+        self.assertEqual(self.fake.paths(), ["/login"])
+
+    def test_paired_conflicting_subjects_preserve_first_review(self):
+        first = self.review("University", "https://erp.superior.edu.pk/web/login")
+        self.confirm(first)
+        before = self.service.dashboard(NOW, user_id="alice")
+        changed = [("CS201", "Different course", 20, 18), *ATTENDANCE_ROWS[1:]]
+        with patch(__name__+".ATTENDANCE_ROWS", changed):
+            with self.assertRaisesRegex(PortalScraperError, "different names"):
+                self.review("University", "https://lms.superior.edu.pk/local/mycustomlogin/index.php")
+        self.assertEqual(self.service.dashboard(NOW, user_id="alice"), before)
+        self.assertEqual(len(self.flow.enrollment("alice")["origins"]), 1)
 
 
 class LoginAndCrawlTests(unittest.TestCase):

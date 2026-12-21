@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from unitrack.auth import AuthService  # noqa: E402
 from unitrack.http_api import make_server, serve  # noqa: E402
 from unitrack.portal_scraper import PortalScraperFlow  # noqa: E402
-from unitrack.registry import AdapterRegistry  # noqa: E402
+from unitrack.registry import AdapterRegistry, portal_key  # noqa: E402
 from unitrack.service import UniTrackService  # noqa: E402
 from test_portal_scraper import FAKE_CREDENTIAL, NOW, PORTAL, FakePortal  # noqa: E402
 
@@ -113,7 +113,7 @@ class FirstRunApiTests(unittest.TestCase):
         self.assertTrue(self.service.storage.list_audit("student.university_changed"))
         def scrape(uni):
             return self.call("POST", "/portal/scrape", {
-                "uni_id": uni, "portal_url": PORTAL, "username": "student1",
+                "uni_id": uni, "portal_url": f"https://{uni}.example/login", "username": "student1",
                 "password": FAKE_CREDENTIAL}, token)
         def accept(uni):
             rid = scrape(uni)[1]["review"]["review_id"]
@@ -130,7 +130,8 @@ class FirstRunApiTests(unittest.TestCase):
         self.assertEqual(self.service.storage.list_audit("admin.university_reset")[0]["actor"], admin.id)
         self.assertFalse(self.service.list_subjects(uid))
         accept("different")
-        self.assertEqual({s.source for s in self.service.list_subjects(uid)}, {"different"})
+        self.assertEqual({s.source for s in self.service.list_subjects(uid)},
+                         {portal_key("https://different.example:443")})
 
     def test_fresh_signup_empty_then_fake_portal_import(self):
         # Demo login must not exist on a fresh database.

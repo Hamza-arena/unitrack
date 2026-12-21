@@ -9,14 +9,15 @@ CSS = (ROOT / "frontend" / "advanced.css").read_text()
 
 class PortalFrontendTests(unittest.TestCase):
     def test_connect_form_fields(self):
-        for field in ("uni_name", "uni_id", "portal_url", "username",
+        for field in ("uni_name", "portal_url", "username",
                       "password"):
             self.assertIn(f'name="{field}"', APP)
         self.assertIn('type="password"', APP)
         self.assertIn("password is never saved", APP)
 
-    def test_uni_name_auto_slug_and_password_cleared(self):
-        self.assertIn("data.uni_id=String(data.uni_name", APP)
+    def test_origin_from_server_and_password_cleared(self):
+        self.assertNotIn('name="uni_id"', APP)
+        self.assertIn("new URL(r.portal_origin).host", APP)
         self.assertIn("data.password=''", APP)
         self.assertNotIn("localStorage.setItem('unitrack-portal", APP)
         self.assertNotIn("sessionStorage.setItem('unitrack-portal", APP)

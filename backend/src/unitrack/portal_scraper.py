@@ -57,7 +57,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
@@ -76,7 +76,8 @@ from .models import ValidationError
 from .manual_import import parse_upload
 from .parser_config import ParserConfig, run_parser_config, table_roles
 from .portal_parsers import AdapterLayoutError
-from .registry import AdapterRegistry, normalise_uni_id
+from .registry import (AdapterRegistry, PAIRED_PORTALS, institution_id,
+                       institution_sources, normalise_uni_id, portal_key)
 from .service import ImportResult, UniTrackService
 
 Clock = Callable[[], datetime]
@@ -241,6 +242,11 @@ def _origin(url: str) -> tuple[str, str, int]:
     parts = urllib.parse.urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     return (parts.scheme.lower(), (parts.hostname or "").lower(), port)
+
+
+def _origin_key(url: str) -> str:
+    scheme, host, port = _origin(url)
+    return f"{scheme}://{host}:{port}"
 
 
 def _validate_portal_url(portal_url: str) -> str:
@@ -612,6 +618,7 @@ class ScrapeReview:
         return {
             "review_id": self.review_id,
             "manual": self.manual,
+            "portal_origin": self.portal_origin,
             "uni_id": self.uni_id,
             "adapter_version": self.adapter_version,
             "reused_existing": self.reused_existing,
@@ -682,6 +689,19 @@ class PortalScraperFlow:
         self._last_attempt: dict[str, datetime] = {}
 
     # -- public API ---------------------------------------------------------
+    def start_from_form(self, student: str, data: dict) -> ScrapeReview:
+        """Resolve the user-supplied URL before granting any adapter permissions."""
+        for field in ("portal_url", "username", "password"):
+            if not isinstance(data.get(field), str):
+                raise PortalScraperError("Please complete all portal fields.")
+        url = _validate_portal_url(data["portal_url"])
+        origin = _origin_key(url)
+        db = self.service.storage
+        source = db.portal_alias(origin) or portal_key(origin)
+        # A legacy enrollment without a verified host cannot be linked
+        # by supplying its spelling. The ordinary reset rules still apply.
+        return self.start_scrape(student, source, url, data["username"], data["password"])
+
     def start_scrape(self, student_id: str, uni_id: str, portal_url: str,
                      username: str, portal_secret: str, *,
                      user_id: Optional[str] = None,
@@ -699,13 +719,13 @@ class PortalScraperFlow:
                 "enter your portal username/email and portal secret.")
         url = _validate_portal_url(portal_url)
         enrolled = self.registry.student_uni(student_id)
-        if enrolled and enrolled != uni_id:
+        if enrolled and enrolled != institution_id(uni_id):
             raise PortalScraperError(
                 f"Your account is linked to {enrolled}. Use Change university "
                 "or ask an admin for a reset after an import. Nothing was imported.")
-        scheme, host, port = _origin(url)
-        origin = f"{scheme}://{host}:{port}"
-        if self.service.storage.portal_origin(uni_id) not in (None, origin):
+        origin = _origin_key(url)
+        if (self.service.storage.portal_origin(uni_id) not in (None, origin)
+                or (uni_id in PAIRED_PORTALS and PAIRED_PORTALS[uni_id].origin != origin)):
             raise PortalScraperError("This address does not match the university's "
                                      "confirmed portal. Nothing was imported.")
         last = self._last_attempt.get(student_id)
@@ -824,7 +844,7 @@ class PortalScraperFlow:
             db.audit(self.clock(), student_id, "manual_import_confirmed", review.counts)
             return result
         if (review.snapshot.source != review.uni_id
-                or self.registry.student_uni(student_id) not in (None, review.uni_id)
+                or self.registry.student_uni(student_id) not in (None, institution_id(review.uni_id))
                 or not db.pending_review(student_id, review.uni_id, review.review_id,
                                          self.clock(), review.adapter_version)):
             raise ReviewError("Enrollment changed. Nothing was imported.")
@@ -845,10 +865,18 @@ class PortalScraperFlow:
                     f"adapter v{review.adapter_version} is "
                     f"{record.status}; it cannot import. Run the sync "
                     "again. Nothing was imported.")
+        snapshot = review.snapshot
+        school = institution_id(review.uni_id)
+        if review.uni_id in PAIRED_PORTALS:
+            # Only the institution's course identities are shared. Each
+            # adapter and each successful review retains its own origin.
+            snapshot = replace(snapshot, source=school)
         result = self.service.import_snapshot(
-            review.snapshot, now=self.clock(), user_id=review.user_id)
+            snapshot, now=self.clock(), user_id=review.user_id)
+        if review.uni_id in PAIRED_PORTALS:
+            db.touch_last_updated(self.clock(), source=review.uni_id, user_id=review.user_id)
         if not self.registry.student_uni(student_id):
-            self.registry.enroll(student_id, review.uni_id)
+            self.registry.enroll(student_id, school)
         self.service.storage.audit(
             self.clock(), student_id, "portal_scrape_imported",
             {"uni_id": review.uni_id,
@@ -894,8 +922,13 @@ class PortalScraperFlow:
 
     def enrollment(self, student: str) -> dict:
         uni = self.registry.student_uni(student)
-        return {"university": uni, "confirmed": bool(
-            uni and self.service.storage.has_portal_data(student, uni))}
+        sources = institution_sources(uni) if uni else set()
+        db = self.service.storage
+        return {"university": uni,
+                "origins": sorted(origin for source in sources
+                                   if db.has_portal_data(student, source)
+                                   and (origin := db.portal_origin(source))),
+                "confirmed": any(db.has_portal_data(student, s) for s in sources)}
 
     def reset_university(self, student: str, *, admin_id: str | None = None) -> None:
         db = self.service.storage
@@ -906,7 +939,7 @@ class PortalScraperFlow:
                 raise ReviewError("There is no university linked to this account.")
             if state["confirmed"] and admin_id is None:
                 raise ReviewError("A confirmed import exists. Ask an admin to reset your university.")
-            db.reset_enrollment(student, uni, self.clock())
+            db.reset_enrollment(student, uni, institution_sources(uni), self.clock())
             db.audit(self.clock(), admin_id or student,
                      "admin.university_reset" if admin_id else "student.university_changed",
                      {"target": student, "uni_id": uni, "archived": state["confirmed"]})
@@ -1100,11 +1133,12 @@ class PortalScraperFlow:
             warnings.append(
                 f"{crawl.skipped_cross_origin} link(s) to other websites "
                 "were not followed (same-origin only).")
-        if not has_work:
+        campus = PAIRED_PORTALS.get(uni_id)
+        if not has_work and (not campus or campus.category == "work"):
             warnings.append(
                 "no assignments/quizzes table was recognised; check "
                 "whether this portal shows tasks somewhere else.")
-        if not has_attendance:
+        if not has_attendance and (not campus or campus.category == "attendance"):
             warnings.append(
                 "no attendance table was recognised; check whether "
                 "this portal shows attendance somewhere else.")
@@ -1197,6 +1231,33 @@ class PortalScraperFlow:
                 if w not in warnings)
 
         assert snapshot is not None
+        if campus:
+            # Keep the other portal's category out of the preview and import.
+            if campus.category == "attendance":
+                snapshot.work_items = []
+            else:
+                snapshot.attendance = []
+            subjects = {row.subject_external_id for row in
+                        [*snapshot.work_items, *snapshot.attendance]}
+            if not subjects:
+                raise PortalLayoutError("The expected records could not be read. "
+                                        "Nothing was imported. Use manual entry.")
+            snapshot.subjects = [s for s in snapshot.subjects if s.external_id in subjects]
+            warnings = [w for w in warnings if not w.endswith("table found in sample")]
+            for subject in snapshot.subjects:
+                existing = self.service.storage.find_subject_by_external(
+                    campus.institution, subject.external_id, user_id)
+                if existing is None:
+                    continue
+                if subject.name == subject.external_id:
+                    subject.name = existing.name
+                if (existing.name != subject.external_id
+                        and subject.name.casefold() != existing.name.casefold()):
+                    raise PortalValidationError(
+                        "The same course ID has different names in the two portals. "
+                        "Nothing was imported. Check your course list.")
+                warnings.append(f"Updating the existing subject {subject.name} "
+                                f"({subject.external_id}). Check that it is the same course.")
         snapshot.source = uni_id
         snapshot.fetched_at = self.clock()
         snapshot.validate()

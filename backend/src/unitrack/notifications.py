@@ -48,14 +48,14 @@ def _offset_label(offset: timedelta) -> str:
     seconds = int(offset.total_seconds())
     if seconds % 86400 == 0 and seconds:
         days = seconds // 86400
-        return f"{days} day" + ("s" if days != 1 else "")
+        return f"{days}-day"
     if seconds % 3600 == 0 and seconds:
         hours = seconds // 3600
-        return f"{hours} hour" + ("s" if hours != 1 else "")
+        return f"{hours}-hour"
     if seconds % 60 == 0 and seconds:
         minutes = seconds // 60
-        return f"{minutes} minute" + ("s" if minutes != 1 else "")
-    return f"{seconds} seconds"
+        return f"{minutes}-minute"
+    return f"{seconds}-second"
 
 
 def due_deadline_notifications(
@@ -104,7 +104,7 @@ def due_deadline_notifications(
                     continue
                 result.append(Notification(
                     dedupe_key=key, kind="deadline_reminder",
-                    title=f"{_offset_label(offset).replace(' ', '-').rstrip('s')} reminder · {item.title}",
+                    title=f"{_offset_label(offset)} reminder · {item.title}",
                     body=f"{subject_name} · Due {deadline.astimezone(settings.timezone):%d %b, %H:%M} {settings.timezone_name}",
                     due_at=fire_at, subject_id=item.subject_id, work_item_id=item.id,
                 ))

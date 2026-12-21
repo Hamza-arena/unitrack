@@ -696,6 +696,14 @@ class Storage:
         row = self.read_one("SELECT origin FROM portal_origins WHERE uni_id=?", (uni,))
         return row["origin"] if row else None
 
+    def portal_alias(self, origin: str) -> str | None:
+        # v3 IDs may already be referenced by adapter configs, subject
+        # IDs, notification keys and import timestamps. Preserve them.
+        rows = self.read_all("SELECT uni_id FROM portal_origins WHERE origin=?", (origin,))
+        if len(rows) > 1:
+            raise ValidationError("Multiple legacy links for this portal need admin review.")
+        return rows[0]["uni_id"] if rows else None
+
     def remember_origin(self, uni: str, origin: str) -> None:
         with self.transaction() as conn:
             conn.execute("INSERT OR IGNORE INTO portal_origins VALUES(?,?)", (uni, origin))
@@ -707,19 +715,21 @@ class Storage:
         return self.last_updated(uni, student) is not None or bool(self.read_one(
             "SELECT 1 FROM subjects WHERE user_id=? AND source=? LIMIT 1", (student, uni)))
 
-    def reset_enrollment(self, student: str, uni: str, now: datetime) -> None:
+    def reset_enrollment(self, student: str, uni: str, sources: set[str], now: datetime) -> None:
         """Archive this portal's rows before unlinking. Preserve other sources."""
         with self.atomic(), self.transaction() as conn:
-            if self.has_portal_data(student, uni):
+            for source in sources:
+                if not self.has_portal_data(student, source):
+                    continue
                 rows = {}
                 for table in ("subjects", "work_items", "attendance"):
                     rows[table] = [dict(r) for r in conn.execute(
-                        f"SELECT * FROM {table} WHERE user_id=? AND source=?", (student, uni))]
+                        f"SELECT * FROM {table} WHERE user_id=? AND source=?", (student, source))]
                 conn.execute("INSERT INTO portal_archives(user_id,uni_id,archived_at_utc,data_json) "
-                             "VALUES(?,?,?,?)", (student, uni, _iso(now), json.dumps(rows)))
-                conn.execute("DELETE FROM subjects WHERE user_id=? AND source=?", (student, uni))
+                             "VALUES(?,?,?,?)", (student, source, _iso(now), json.dumps(rows)))
+                conn.execute("DELETE FROM subjects WHERE user_id=? AND source=?", (student, source))
                 conn.execute("DELETE FROM metadata WHERE key=?",
-                             (f"last_updated_utc:{student}:{uni}",))
+                             (f"last_updated_utc:{student}:{source}",))
                 self.touch_last_updated(now, user_id=student)
             conn.execute("DELETE FROM student_enrollments WHERE student_id=? AND uni_id=?",
                          (student, uni))

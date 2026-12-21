@@ -361,10 +361,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # stored, logged, or echoed back.  Imports nothing --
                 # the student reviews the numbers first.
                 try:
-                    review = self.portal_flow.start_scrape(
-                        uid, data.get("uni_id", ""), data.get("portal_url", ""),
-                        data.get("username", ""), data.get("password", ""),
-                        user_id=uid)
+                    review = self.portal_flow.start_from_form(uid, data)
                 except CaptchaOtpError as exc:
                     # A supported manual-only portal is a routing decision.
                     self._send(200, {"route": "manual", "code": exc.code, "message": str(exc)})

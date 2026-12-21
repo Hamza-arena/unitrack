@@ -8,6 +8,7 @@ imports; the dashboard keeps showing old data with its old last_updated.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -41,6 +42,38 @@ def normalise_uni_id(value: str) -> str:
     if not _UNI_ID.match(uni_id):
         raise ValidationError(f"invalid uni_id: {value!r}")
     return uni_id
+
+
+def portal_key(origin: str) -> str:
+    """Stable adapter key. Include scheme and port, never login paths or queries."""
+    host = origin.split("://", 1)[1].rsplit(":", 1)[0]
+    slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-")[:40]
+    return f"portal-{slug}-{hashlib.sha256(origin.encode()).hexdigest()[:16]}"
+
+
+# Only explicitly paired origins share enrollment. The adapters, login
+# sessions, pending reviews and imported source IDs remain independent.
+@dataclass(frozen=True, slots=True)
+class CampusPortal:
+    institution: str
+    origin: str
+    category: str
+
+
+PAIRED_PORTALS = {
+    portal_key(p.origin): p for p in (
+        CampusPortal("superior-university-pk", "https://lms.superior.edu.pk:443", "work"),
+        CampusPortal("superior-university-pk", "https://erp.superior.edu.pk:443", "attendance"),
+    )
+}
+
+
+def institution_id(source: str) -> str:
+    return PAIRED_PORTALS[source].institution if source in PAIRED_PORTALS else source
+
+
+def institution_sources(uni: str) -> set[str]:
+    return {uni} | {key for key, p in PAIRED_PORTALS.items() if p.institution == uni}
 
 
 @dataclass(slots=True)
@@ -114,7 +147,7 @@ class AdapterRegistry:
     def _require_enrolled(self, actor: str, uni_id: str, review_id: str | None = None,
                           version: int | None = None) -> None:
         if review_id is not None:
-            if (self.student_uni(actor) not in (None, uni_id)
+            if (self.student_uni(actor) not in (None, institution_id(uni_id))
                     or not self.storage.pending_review(actor, uni_id, review_id,
                                                        self._now(), version)):
                 raise ValidationError("Review expired or belongs to a different enrollment.")
