@@ -41,6 +41,14 @@
 })();
 const $ = selector => document.querySelector(selector);
 const paths = {
+  home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+  portal:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  chutti:'<path d="M6 3v3m12-3v3M3 10h18"/><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 14h1m3 0h1m3 0h.3M8 17h1m3 0h1"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2.5M12 17h.01"/>',
+  minus:'<path d="M5 12h14"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2"/>',
+  file:'<path d="M13 2H5a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9zM13 2v7h7M8 13h8m-8 4h5"/>',
+  bolt:'<path fill="#ffa419" stroke="none" d="M15 1 3 14h8l-2 9L22 9h-9z"/>',
   user:'<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/>',
   mail:'<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/>',
   lock:'<rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/>',
@@ -131,9 +139,9 @@ function left(date) {
   if(minutes<60){const secs=Math.max(0,Math.ceil((date-Date.now())/1000));return `${Math.floor(secs/60)}m ${pad(secs%60)}s left`;}
   return `${Math.floor(minutes/60)}h ${minutes%60}m left`;
 }
-const pages = {overview:'Overview',tasks:'Tasks',attendance:'Attendance',calendar:'Calendar',settings:'Settings',portal:'Portal'};
+const pages = {overview:'Dashboard',tasks:'LMS Assignments',attendance:'Attendance Tracker',chutti:'Chutti Calculator',calendar:'Calendar & Events',portal:'Portal Connection',settings:'Settings'};
 const prefs = {day:true,hours:true,newTask:true,warning:true,motion:true,currentOnly:true};
-let view='signup', filter='All', group='Pending', period='Week', selected=today(), unreadCount=0;
+let view='signup', filter='All', group='Pending', selected=today(), unreadCount=0;
 let taskWindow='', taskCourse='';
 let authToken = sessionStorage.getItem('unitrack-token') || '';
 let currentUser = null;
@@ -150,6 +158,7 @@ let portalStep = 0;
 let portalErrorCode = '';
 let portalForm = {uni_name:'',portal_url:''};
 let portalMode = 'paired';
+let activePortal='';
 const superiorPortals = {
   lms:{label:'LMS',detail:'Assignments & quizzes',symbol:'tasks',url:'https://lms.superior.edu.pk/local/mycustomlogin/index.php'},
   erp:{label:'ERP',detail:'Attendance',symbol:'attendance',url:'https://erp.superior.edu.pk/web/login'}
@@ -199,23 +208,22 @@ function pairedPortalCard(id,portal){
       <input type="hidden" name="portal_url" value="${portal.url}">
       ${portalCredentialField(id,'Portal username / email','username','text','Your student ID or email')}
       ${portalCredentialField(id,'Portal password','password','password','Your portal password')}
-      ${portalError?portalErrorHtml():''}
-      ${portalBusy?portalProgressHtml():''}
-      <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy?'Connecting…':'Connect '+portal.label} ${icon('arrow',17)}</button>
+      ${activePortal===id?portalErrorHtml()+portalProgressHtml():''}
+      <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy&&activePortal===id?'Connecting…':(imported?'Update ':'Connect ')+portal.label} ${icon('arrow',17)}</button>
     </form>
-    <small class="hint">This uses the same UniTrack session. Connecting the other portal will not log you out.</small>
+    <small class="hint">Confirm your preview before importing. Your portal password is never saved.</small>
   </section>`;
 }
 function pairedPortalPage(){
   const secureNotice=!window.isSecureContext?'<p class="network-note">This is a plain HTTP connection. Use 127.0.0.1 on this PC or HTTPS before entering a portal password.</p>':'';
   return `<div class="portal-title"><div><h1>Connect university portals</h1>
-      <p>Connect one or both. Your UniTrack account stays signed in.</p></div>
+      <p>Connect one or both. Connecting the other portal will not log you out.</p></div>
       <button class="link" data-go="overview">${courses.length||tasks.length?'Back to dashboard':'Skip for now — open empty dashboard'} ${icon('arrow',16)}</button></div>
     ${secureNotice}<div class="paired-intro"><span>${icon('cap',22)}</span><div><strong>Superior University</strong>
       <small>LMS adds assignments and quizzes. ERP adds attendance. Each portal has its own login.</small></div></div>
     <div class="paired-portals">${pairedPortalCard('lms',superiorPortals.lms)}${pairedPortalCard('erp',superiorPortals.erp)}</div>
-    <section class="card paired-other"><h2>Different university or manual records?</h2>
-      <p>You can still use a custom portal link or enter your study plan manually.</p>
+    <section class="card paired-other"><div><h2>Other ways to add records</h2>
+      <p>Only import records you have permission to store. Live portal access is unverified.</p></div>
       <div class="paired-actions"><button class="primary" data-cmd="choose-portal" data-id="custom">${icon('link',17)} Use another portal</button>
       <button class="link" data-cmd="manual">${icon('plus',17)} Add manually</button></div></section>`;
 }
@@ -243,19 +251,6 @@ let seconds=25*60, finish=0, duration=25, focusCourse=0;
 const brand = `<img src="assets/mark.svg" alt="" width="39" height="39">UniTrack`;
 const avatar = `<img class="avatar" src="assets/student.svg" alt="" width="40" height="40">`;
 const control = (cmd,label,symbol,extra='') => `<button class="square ${extra}" data-cmd="${cmd}" aria-label="${label}" title="${label}">${icon(symbol)}</button>`;
-function nav(mobile) {
-  return Object.entries(pages).slice(0,mobile?5:4).map(([key,name])=>
-    `<button data-go="${key}" ${view===key?'aria-current="page"':''}>${icon(key,mobile?22:18)}${key==='overview'&&mobile?'Home':name}</button>`).join('');
-}
-function header(){
-  $('#header').innerHTML=`<div class="wrap bar"><button class="brand" data-go="overview">${brand}</button>
-    <nav aria-label="Main">${nav(false)}</nav>
-    <div class="actions">${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon')}${control('search','Search','search')}${control('inbox','Notifications','bell',unreadCount?'unread':'')}
-      <button class="account" data-cmd="profile" aria-label="Profile and settings">${avatar}${icon('down',16)}</button>
-    </div></div>`;
-  $('#dock').innerHTML=nav(true);
-}
-const titleLink = (name,to,copy='View all') => `<div class="section-head"><h2>${name}</h2><button class="link" data-go="${to}">${copy} ${icon('arrow',17)}</button></div>`;
 let dataSource = 'backend';
 const refresh = () => `<button class="updated" data-cmd="sync" title="Refresh saved UniTrack data">${icon('refresh',15)} ${lastUpdate?'Updated '+relative(lastUpdate).toLowerCase()+' · '+calendarTime(lastUpdate):'Refresh'}</button>`;
 const pageTitle = (title,caption,actions=refresh()) => `<div class="page-head"><div><h1>${title}</h1><p>${caption}</p></div>${actions}</div>`;
@@ -278,83 +273,14 @@ function chips(values,active,key){
 }
 const empty = text => `<div class="empty">${icon('check',24)} ${text}</div>`;
 function workList(){
-  const home=view==='overview';
-  let items=home?pending():taskWindow?windowTasks(taskWindow):
+  let items=taskWindow?windowTasks(taskWindow):
     tasks.filter(t=>state(t)===group).sort((a,b)=>group==='Pending'?a.due-b.due:b.due-a.due);
-  if(!home&&taskCourse) items=items.filter(t=>t.course.id===taskCourse);
-  let visible = items.filter(t=>filter==='All'||t.type===filter);
-  if(home) visible=visible.slice(0,5);
+  if(taskCourse)items=items.filter(t=>t.course.id===taskCourse);
+  const visible=items.filter(t=>filter==='All'||t.type===filter);
   return `${chips([['All',`All <b>${items.length}</b>`],['Assignment','Assignments'],['Quiz','Quizzes']],filter,'filter')}
     <div class="rows">${visible.map(t=>taskRow(t)).join('')||empty('No tasks in this selection.')}</div>`;
 }
 const tag = s => `<span class="tag ${statusClass(s)}">${s}</span>`;
-function progress(c){
-  return `<span class="track" style="--value:${percentage(c)}%;--target:${limit}%"><i></i></span>`;
-}
-function ring(c,label='Overall'){
-  const val = percentage(c);
-  return `<div class="ring ${statusClass(standing(c).status)}">
-    <svg viewBox="0 0 120 120" aria-hidden="true">
-      <circle cx="60" cy="60" r="52" class="base"/>
-      <circle cx="60" cy="60" r="52" pathLength="100" class="sweep" stroke-dasharray="${val} 100"/>
-    </svg>
-    <div><strong>${c.total?`${val}<span>%</span>`:'—'}</strong><small>${c.total?label:'No classes'}</small></div></div>`;
-}
-function attendanceSummary(){
-  return `<div class="attendance-top">${ring(enrolled)}
-    <div class="legend">
-      ${[['Classes held',enrolled.total,'neutral'],['Present',enrolled.present,'safe'],['Absent',enrolled.total-enrolled.present,'short']].map(([name,n,h])=>`<div><i class="${h}"></i>${name}<b>${n}</b></div>`).join('')}
-    </div></div>`;
-}
-function priorityAlert(){
-  if(!prefs.warning)return '';
-  const held=courses.filter(c=>c.total>0);
-  if(!held.length)return '';
-  const course=held.reduce((lowest,c)=>c.present*lowest.total<lowest.present*c.total?c:lowest);
-  const {status,advice}=standing(course);
-  if(status==='Safe')return '';
-  return `<button class="priority ${statusClass(status)}" data-cmd="course" data-id="${courses.indexOf(course)}">
-    ${icon('alert',19)}<span><strong>${esc(course.name)} · ${percentage(course)}%</strong>
-    <small>${advice} · ${limit}% minimum</small></span>${icon('next',17)}</button>`;
-}
-function metrics(){
-  const values=[
-    ['today','Due today','clock',dueToday().length],
-    ['week','Later this week','calendar',windowTasks('week').length],
-    ['missed','Missed','alert',tasks.filter(t=>state(t)==='Missed').length],
-    ['attendance','Attendance','attendance',pctLabel(enrolled)]
-  ];
-  return `<section class="metrics" aria-label="Study summary">${values.map(([id,title,symbol,value])=>
-    `<button data-cmd="metric" data-id="${id}"><span>${icon(symbol,21)}</span><div><small>${title}</small><strong>${value}</strong></div>${icon('next',16)}</button>`).join('')}</section>`;
-}
-function overview(){
-  const hour = Number(karachiStamp(new Date()).slice(11,13));
-  const count = dueToday().length;
-  const greeting = hour<12?'morning':hour<17?'afternoon':'evening';
-  return `<section class="hero">
-    <div class="art">${campus()}</div>
-    <div class="welcome">
-      <div class="date">${icon('calendar',17)} ${fullDate(calendarToday())}</div>
-      <h1>Good ${greeting}, ${esc(firstName())}!<svg class="rays" viewBox="0 0 37 37" aria-hidden="true"><path d="m5 16 2-12m7 16 12-11m-7 20 13-2" fill="none" stroke="#f3ad34" stroke-width="4.5" stroke-linecap="round"/></svg></h1>
-      ${courses.length||tasks.length?`<p>${count?`You have <b>${count} ${count===1?'task':'tasks'} due today.</b>`:'No more deadlines today.'}</p>`:`<p>Connect your portals or add a subject to get started.</p>`}
-      <div class="hero-actions">${courses.length||tasks.length?`<button class="primary" data-cmd="plan">Today's plan ${icon('arrow',17)}</button>
-        <button class="link" data-go="portal">${icon('link',16)} Portals</button>`:`<button class="primary" data-go="portal">${icon('link',16)} Connect University Portal</button>`}
-        <button class="link" data-cmd="manual">${icon('plus',16)} Add manually</button></div>
-    </div></section>
-    ${courses.length||tasks.length?metrics():''}
-    <div class="dashboard-tools"><span>${courses.length} ${courses.length===1?'subject':'subjects'} · ${pending().length} pending</span>${refresh()}</div>
-    <div class="grid">
-      ${priorityAlert()}
-      <section class="card deadlines">${titleLink('Upcoming deadlines','tasks')}<div id="work">${workList()}</div></section>
-      <section class="card summary">${titleLink('Attendance','attendance','View details')}
-        ${attendanceSummary()}
-        <div class="summary-head"><h3>By subject</h3><small>Minimum ${limit}%</small></div>
-        <div class="breakdown">${courses.length?courses.map((c,i)=>`<button class="summary-line ${statusClass(standing(c).status)}" data-cmd="course" data-id="${i}">
-          <span>${esc(c.name)}</span>${progress(c)}<b>${pctLabel(c)}</b>${tag(standing(c).status)}</button>`).join(''):empty('No subjects yet — connect your university portal.')}</div>
-      </section>
-      <section class="card focus">${focusPanel()}</section>
-    </div>`;
-}
 function focusPanel(){
   return `<div class="section-head"><h2>Focus timer</h2>${icon('timer',23)}</div>
     <div class="focus-detail">
@@ -365,7 +291,7 @@ function focusPanel(){
     <img src="assets/books.svg" alt=""></div>`;
 }
 function tasksPage(){
-  return `${pageTitle('Assignments & quizzes','Deadlines in Pakistan time (PKT).',studyActions())}
+  return `${trackerTabs()}${pageTitle('Assignments & quizzes','Deadlines in Pakistan time (PKT).',studyActions())}
     <section class="card full-tasks">
       ${chips(['Pending','Submitted','Missed'].map(s=>[s,`${s} <b>${tasks.filter(t=>state(t)===s).length}</b>`]),group,'group')}
       <div class="task-tools">
@@ -404,18 +330,7 @@ function result(c) {
     <strong>${text}</strong><small>${status==='Warning' && number===0?`One more absence would put you below ${limit}%.`:`That brings you to ${+projected.toFixed(1)}% attendance.`}</small>`;
 }
 function attendancePage(){
-  return `${pageTitle('Attendance',`Your minimum is ${limit}% in each subject.`,studyActions())}
-    <div class="two-cols attendance-page">
-      <div class="card course-list"><div class="section-head"><h2>Subject breakdown</h2><button class="link" data-go="settings">Edit limit ${icon('settings',16)}</button></div>
-      ${!courses.length?empty('Add a subject to track your attendance.'):''}
-      ${courses.map((c,i)=>`<button data-cmd="course" data-id="${i}" class="course-row ${statusClass(standing(c).status)}">
-          <span>${courseIcon(c)}<strong>${esc(c.name)}</strong>${tag(standing(c).status)}<b>${pctLabel(c)}</b></span>
-          ${progress(c)}
-          <span><small>${c.present} present · ${c.total-c.present} absent · ${c.total} total</small><small>${standing(c).advice}</small></span></button>`).join('')}
-      </div>
-      <aside><section class="card"><h2>Overall attendance</h2>${attendanceSummary()}</section>
-      <section class="card">${calculator()}</section></aside>
-    </div>`;
+  return trackerPage();
 }
 const events = [];
 const karachiClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Karachi',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -452,14 +367,15 @@ const toggles = [
   ['hours','3 hours before','Show a second reminder for urgent work.'],
   ['newTask','New assignments & quizzes','Show new coursework in Notifications.'],
   ['warning','Attendance alerts','Flag subjects within 5 points of the minimum or below it.'],
-  ['motion','Motion effects','Animate the campus, charts and page transitions.']
+  ['motion','Motion effects','Animate charts and page transitions.']
 ];
 const profileHtml = () => `<div class="profile">${avatar}<div><h2>${esc(currentUser?.display_name||'Student')}</h2><p>${esc(currentUser?.email||'Your UniTrack account')}${currentUser?.role==='admin'?' · Admin':''}</p></div></div>`;
 function settingsPage(){
   return `${pageTitle('Settings','Reminders, attendance limit and display preferences.','')}
     <div class="two-cols"><section class="card settings">
       <h2>Courses</h2>
-      ${toggles.map(([key,name,detail],i)=>`${i===1?'<h2>Reminders</h2>':''}${i===5?'<h2>Display</h2>':''}
+      ${toggles.map(([key,name,detail],i)=>`${i===1?'<h2>Reminders</h2>':''}${key==='motion'?`<h2>Display</h2>
+        <button class="link theme-choice" data-cmd="theme">${icon('moon',17)} Toggle dark mode</button>`:''}
       <label class="setting"><span><strong>${name}</strong><small>${detail}</small></span>
       <input type="checkbox" role="switch" data-toggle="${key}" ${prefs[key]?'checked':''}></label>`).join('')}
       <h2>Attendance</h2>
@@ -468,29 +384,26 @@ function settingsPage(){
     </section><aside><section class="card">${profileHtml()}
       <p class="demo-note">Reminders appear in UniTrack. Open Portals to review new coursework and attendance.</p>
       ${refresh()}
-      <button class="link wide" data-go="portal">${icon('link',16)} Connect university portal</button>
+      <button class="link wide" data-go="portal">${icon('link',16)} Connect University Portal</button>
+      <div class="phone-only"><button class="link wide" data-go="calendar">${icon('calendar',16)} Calendar &amp; Events</button></div>
       ${currentUser?.role==='admin'?`<button class="link wide" data-go="admin">Admin portal ${icon('arrow',16)}</button>`:''}
       <button class="logout" data-cmd="logout">${icon('logout')} Log out</button>
     </section></aside></div>`;
 }
 function authCard(title, caption, formId, fields, submitLabel, footer){
   return `<section class="auth-shell">
-    <div class="auth-scene">
-      <div class="brand">${brand}</div>
-      <div class="auth-copy"><strong>Your semester,<br><span>in one place.</span></strong>
-        <p>Plan your week, track attendance and keep every deadline in sight.</p></div>
-      <div class="landscape">${campus()}</div>
-    </div>
-    ${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon','auth-theme')}
     <div class="login">
-    <h1>${title}</h1><p>${caption}</p>
-    <form id="${formId}">
-      ${fields}
-      <p class="auth-error" role="alert">${esc(authError)}</p>
-      <button class="primary" type="submit">${submitLabel} ${icon('arrow',18)}</button>
-    </form>
-    ${footer}
-    </div></section>`;
+      <div class="brand">${brand}</div>
+      ${control('theme','Toggle dark mode',document.documentElement.dataset.theme==='dark'?'sun':'moon','auth-theme')}
+      <h1>${title}</h1><p>${caption}</p>
+      <form id="${formId}">
+        ${fields}
+        <p class="auth-error" role="alert">${esc(authError)}</p>
+        <button class="primary" type="submit">${submitLabel} ${icon('arrow',18)}</button>
+      </form>
+      ${footer}
+    </div>
+  </section>`;
 }
 function fieldBox(label,name,type,input){
   const password=type==='password';
@@ -777,7 +690,7 @@ async function refreshUnread(){
   if(!owner||owner.must_change_password) return;
   try{
     const data=await api('/notifications/due');
-    if(owner===currentUser){ unreadCount=data.unread_count; header(); }
+    if(owner===currentUser) updateUnread(data.unread_count);
   }catch{}
 }
 async function notifications(){
@@ -796,19 +709,19 @@ async function notifications(){
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     if(!sheet.open||!$('#inbox-list')||document.hidden||owner!==currentUser) return;
     const result=list.length?await post('/notifications/mark-sent',{keys:list.map(n=>n.dedupe_key)}):{unread_count:0};
-    if(owner===currentUser){ unreadCount=result.unread_count; header(); }
+    if(owner===currentUser) updateUnread(result.unread_count);
   }catch(error){ notify(error.message); }
 }
 function menuItem(cmd,id,symbol,title,detail=''){
   return `<button class="menu-item" data-cmd="${cmd}" data-id="${esc(id)}">${icon(symbol)}<span><strong>${esc(title)}</strong>${detail?`<small>${esc(detail)}</small>`:''}</span>${icon('next',16)}</button>`;
 }
-function search(query){
+function search(query,target=$('#results')){
   const entries=[
     ...tasks.map(t=>['task',t.id,'tasks',t.title,`${t.course.name} · ${t.type} · ${state(t)}`]),
     ...courses.map((c,i)=>['course',i,c.icon,c.name,'Attendance · '+c.code]),
-    ...Object.entries(pages).map(([key,name])=>['page',key,key,name,''])
+    ...Object.entries(pages).map(([key,name])=>['page',key,sideIcons[key],name,''])
   ];
-  $('#results').innerHTML=entries.filter(row=>row.slice(3).join(' ').toLowerCase().includes(query.trim().toLowerCase())).map(row=>menuItem(...row)).join('')||empty('No matches found.');
+  target.innerHTML=entries.filter(row=>row.slice(3).join(' ').toLowerCase().includes(query.trim().toLowerCase())).map(row=>menuItem(...row)).join('')||empty('No matches found.');
 }
 let toastTimeout;
 function notify(msg){
@@ -821,25 +734,15 @@ function skeleton(){
   $('#screen').className='wrap page-in';
   $('#screen').innerHTML='<div class="skeleton" aria-label="Loading"><div class="sk sk-hero"></div><div class="sk sk-row"></div><div class="sk sk-row"></div></div>';
 }
-function animateRings(){
-  if(!prefs.motion||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  document.querySelectorAll('.ring:not(.unknown) strong').forEach(el=>{
-    const target=parseFloat(el.textContent)||0, t0=performance.now();
-    const step=now=>{const k=Math.min(1,(now-t0)/850);
-      el.innerHTML=(target*(1-Math.pow(1-k,3))).toFixed(1).replace(/\.0$/,'')+'<span>%</span>';
-      if(k<1) requestAnimationFrame(step);};
-    requestAnimationFrame(step);
-  });
-}
 function render(){
-  const views = {overview,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,portal:portalPage,login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
+  const views = {overview,chutti:chuttiPage,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,portal:portalPage,login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
   document.body.classList.toggle('signed-out',['login','signup','change-password'].includes(view));
   document.title = `UniTrack · ${pages[view]||({admin:'Admin portal',signup:'Create account','change-password':'Change password'})[view]||'Sign in'}`;
   header();
   $('#screen').className='wrap page-in '+view;
   $('#screen').innerHTML=(loadError&&currentUser?`<div class="load-error" role="alert">${icon('alert',17)}
     <span>Couldn’t load your latest data. Check your connection.</span><button class="link" data-cmd="sync">Retry</button></div>`:'')+views[view]();
-  animateRings();
+  setAbsences(absences);
 }
 function navigate(page,metric=''){
   const publicPages=['login','signup'];
@@ -851,8 +754,9 @@ function navigate(page,metric=''){
   $('#toast').classList.remove('show');
   if(page==='login') { finish=0; seconds=duration*60; }
   if(page==='admin') loadAdmin();
-  if(page==='calendar') selected=calendarToday();
-  filter='All';
+  if(page==='calendar') selected=/^\d{4}-\d{2}-\d{2}$/.test(metric)?new Date(metric+'T00:00:00'):calendarToday();
+  filter=metric==='quiz'?'Quiz':'All';
+  if(view!==page)resetSimulation();
   taskCourse='';
   taskWindow=['today','week'].includes(metric)?metric:'';
   group=metric==='missed'?'Missed':'Pending';
@@ -876,6 +780,8 @@ function endSession(){
   portalReview=null; unreadCount=0; enrollment={}; portalBusy=false;
   portalError=''; portalErrorCode=''; portalForm={uni_name:'',portal_url:''};
   portalMode='paired';
+  activePortal='';
+  resetSimulation();
   lastUpdate=null; loadError=false; limit=75; focusCourse=0; duration=25;
   sheet.replaceChildren();
   navigate('login');
@@ -891,9 +797,7 @@ function tick(){
   if(now.getMinutes()!==previousMinute){
     previousMinute=now.getMinutes();
     if(!document.hidden) refreshUnread();
-    const hands=document.querySelectorAll('.clock-hand');
-    hands[0]?.setAttribute('transform',`rotate(${now.getHours()*30+now.getMinutes()/2} 0 117)`);
-    hands[1]?.setAttribute('transform',`rotate(${now.getMinutes()*6} 0 117)`);
+    document.querySelectorAll('[data-sync-at]').forEach(el=>el.textContent=elapsedSync(el.dataset.syncAt));
   }
   if(finish){
     seconds=Math.max(0,Math.ceil((finish-Date.now())/1000));
@@ -915,6 +819,7 @@ function tick(){
   if(expired) render();
 }
 const commands = {
+  ...workspaceCommands,
   retry:boot,
   reveal(name){
     const input=$('#'+(name.startsWith('field-')?name:'field-'+name)),button=input?.nextElementSibling;
@@ -1017,6 +922,8 @@ const commands = {
   },
   profile(){
     modal('Account',profileHtml()+menuItem('page','settings','settings','Settings','Reminders, attendance and display')
+      +menuItem('page','calendar','calendar','Calendar & events','Deadlines and personal events')
+      +menuItem('search','','search','Search UniTrack')
       +menuItem('page','portal','link','University portal','Connect and import your data')
       +(currentUser?.role==='admin'?menuItem('page','admin','settings','Admin portal','Accounts and audit log'):'')
       +menuItem('logout','','logout','Log out'));
@@ -1079,9 +986,9 @@ const commands = {
       :dataSource==='backend'?'Could not reach the backend — showing last loaded data.'
       :'Backend unreachable — no data was changed.');
   },
-  filter(id){filter=id; $('#work').innerHTML=workList();},
+  filter(id){filter=id; $('#work').innerHTML=workList();updateTrackerTabs();},
   metric(id){navigate(id==='attendance'?'attendance':'tasks',id);},
-  group(id){group=id;filter='All';taskWindow='';render();},
+  group(id){group=id;taskWindow='';render();},
   task:id=>{const t=findTask(id); if(t) taskDetails(t);},
   async 'submit-task'(id){
     const task=findTask(id);
@@ -1167,6 +1074,7 @@ document.addEventListener('keydown',e=>{
   }
 });
 document.addEventListener('input',e=>{
+  if(e.target.id==='absences')setAbsences(Number(e.target.value));
   if(e.target.id==='admin-q'){
     adminSearch.q = e.target.value.trim();
     adminSearch.offset = 0;
@@ -1416,7 +1324,10 @@ document.addEventListener('submit',async e=>{
   if(e.target.matches('.portal-form') || e.target.id==='portal-form'){
     e.preventDefault();
     if(portalBusy)return;
+    activePortal=e.target.dataset.portalId||'custom';
     const data=Object.fromEntries(new FormData(e.target).entries());
+    e.target.elements.password.value='';
+    e.target.elements.username.value='';
     portalForm={uni_name:data.uni_name||'',portal_url:data.portal_url||''};
     const owner=currentUser;
     data.uni_id=(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');

@@ -86,6 +86,23 @@ Before the first import, **Change university** clears a mistaken link.
 Afterwards an administrator can reset it and archive the old portal records.
 Both actions are audited. Pending reviews expire after 30 minutes.
 
+## Student dashboard
+
+The desktop sidebar and mobile tabs open the same student account. Use
+**Portal Connection** to add LMS tasks, ERP attendance or both. The mobile
+home screen has a portal card below upcoming tasks. Refresh reloads saved
+records. To import new records, open the portal card and review an update.
+
+**Chutti Calculator** adds up the allowance for each subject with recorded
+classes. Select a subject to preview absences and see how many classes you
+would need to attend to recover. Each allowance applies only to its own
+subject. Previews leave your actual attendance unchanged.
+
+The weekly chart counts deadlines and calendar events for each day in
+Pakistan time. The busiest day is 100%. The dashed guide shows the current
+overall attendance because the portals provide cumulative totals. Select a
+day to see its calendar entries.
+
 ## Manual work and reminders
 
 Choose **Add manually** on the dashboard or portal screen. Add a subject,
@@ -120,7 +137,7 @@ Select an event to edit or delete it. Calendar times use Asia/Karachi.
 
 ```
 run.py            one-command local server (frontend + API, same origin)
-frontend/         index.html, app.js, style.css, art.js, assets/
+frontend/         index.html, app.js, workspace.js, stylesheets, assets/
 backend/          Python stdlib backend (see backend/README.md)
   src/unitrack/   models, chutti calculator, storage, repositories
                   (database pipeline), auth (accounts/tokens/admin),
@@ -175,8 +192,10 @@ Any other GET path is served as a static file from `frontend/`.
 cd backend
 PYTHONPATH=src python3 -m unittest discover -s tests
 node --check ../frontend/app.js
+node --check ../frontend/workspace.js
 node tests/attendance.cjs
 node tests/deadlines.cjs
+node tests/workspace.cjs
 ```
 
 ## How the pieces fit

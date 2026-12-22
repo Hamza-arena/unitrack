@@ -1,7 +1,7 @@
 /* UniTrack service worker: offline shell only.
    API/auth responses are NEVER cached — student data must always come
    fresh from the backend, and tokens must never sit in a cache. */
-const CACHE = 'unitrack-shell-v6';
+const CACHE = 'unitrack-shell-v8';
 const SHELL = [
   '/',
   '/index.html',
@@ -9,7 +9,8 @@ const SHELL = [
   '/advanced.css',
   '/student.css',
   '/app.js',
-  '/art.js',
+  '/workspace.js',
+  '/workspace.css',
   '/theme.js',
   '/manifest.webmanifest',
   '/assets/mark.svg',
@@ -18,6 +19,8 @@ const SHELL = [
   '/assets/dm-sans.woff2',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
+  '/assets/icon-maskable-512.png',
+  '/assets/apple-touch-icon.png',
 ];
 const API_PREFIXES = [
   '/auth/', '/admin/', '/dashboard', '/assignments', '/attendance',
