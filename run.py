@@ -15,11 +15,33 @@ explicitly pass --demo.  Optional first admin: set
 UNITRACK_ADMIN_EMAIL + UNITRACK_ADMIN_PASSWORD in the environment.
 Do not expose publicly over plain HTTP — use HTTPS first.
 """
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "backend" / "src"))
+
+
+def _bypass_university_proxy() -> None:
+    """Keep portal requests direct when a local development proxy is set.
+
+    Some managed shells export a loopback proxy that is unavailable to the
+    local app. The portal scraper uses urllib's environment proxy discovery,
+    so bypass only the two configured Superior hosts while leaving any other
+    proxy settings intact.
+    """
+    hosts = ("lms.superior.edu.pk", "erp.superior.edu.pk")
+    for name in ("NO_PROXY", "no_proxy"):
+        current = os.environ.get(name, "")
+        values = [part.strip() for part in current.split(",") if part.strip()]
+        for host in hosts:
+            if host not in values:
+                values.append(host)
+        os.environ[name] = ",".join(values)
+
+
+_bypass_university_proxy()
 
 from unitrack.http_api import serve  # noqa: E402
 
