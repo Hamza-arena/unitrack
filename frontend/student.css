@@ -71,6 +71,27 @@ html[data-theme=dark] .auth-copy p{color:#c3e7dc}
 .erp-help{font-size:13px;margin-top:10px}
 .network-note{padding:12px;margin-top:12px;font-size:13px;color:#834909;background:#fff2dc;border-radius:12px}
 .portal-buttons button:focus-visible,.metrics button:focus-visible{outline-offset:-3px}
+.paired-intro{display:flex;align-items:center;gap:13px;max-width:990px;margin:0 auto var(--gap);padding:15px 18px;border:1px solid var(--line);border-radius:16px;background:var(--card-bg)}
+.paired-intro>span{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:var(--pale);color:var(--accent);flex:none}
+.paired-intro strong,.paired-intro small{display:block}.paired-intro small{margin-top:3px}
+.paired-portals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);max-width:990px;margin:0 auto}
+.portal-connection{padding:22px;min-width:0}.portal-connection.connected{border-color:#16ae8d66}
+.portal-card-head{display:flex;align-items:center;gap:12px;min-width:0}.portal-card-head>div{min-width:0;flex:1}
+.portal-card-head h2{font-size:19px}.portal-card-head .tag{margin-left:auto;white-space:nowrap}
+.portal-card-head .portal-symbol{width:44px;height:44px;flex:none}.portal-card-head .portal-host{margin-top:4px}
+.portal-imported{display:flex;align-items:center;gap:5px;color:var(--accent);font-size:13px;margin:13px 0 0}
+.portal-connection form{margin-top:13px}.portal-connection .form-field+.form-field{margin-top:13px}
+.portal-connection .wide{margin-top:15px}.portal-connection .hint{display:block;margin-top:12px}
+.paired-other{max-width:990px;margin:var(--gap) auto 0;padding:20px 22px;display:flex;align-items:center;gap:18px}
+.paired-other h2{font-size:18px}.paired-other p{margin-top:4px}.paired-other>div:first-child{flex:1}
+.paired-actions{display:flex;align-items:center;gap:14px;flex:none}.paired-actions .primary,.paired-actions .link{margin:0}
+html[data-theme=dark] .paired-intro{background:var(--card-bg)}
+@media(max-width:800px){
+  .paired-portals{grid-template-columns:1fr;gap:14px}
+  .paired-intro{align-items:flex-start;margin-top:10px;padding:13px 14px}
+  .portal-connection{padding:18px}
+  .paired-other{display:block}.paired-actions{margin-top:14px;flex-wrap:wrap}
+}
 .import-notes{padding:14px 17px;border-radius:14px;background:#fff2dc;margin-bottom:var(--gap)}
 .import-notes p,.import-notes summary{color:#7d4d09;font-size:14px}
 .import-notes summary{cursor:pointer;margin-top:8px;font-weight:680}

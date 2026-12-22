@@ -5,6 +5,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = (ROOT / "frontend" / "app.js").read_text()
 CSS = (ROOT / "frontend" / "advanced.css").read_text()
+STUDENT_CSS = (ROOT / "frontend" / "student.css").read_text()
 
 
 class PortalFrontendTests(unittest.TestCase):
@@ -49,6 +50,18 @@ class PortalFrontendTests(unittest.TestCase):
     def test_dashboard_refresh_after_import(self):
         self.assertIn("await loadFromBackend();", APP)
         self.assertIn("navigate('overview')", APP)
+
+    def test_paired_lms_erp_forms_share_one_student_session(self):
+        self.assertIn('id="portal-form-' + '${id}"', APP)
+        self.assertIn("pairedPortalCard('lms'", APP)
+        self.assertIn("pairedPortalCard('erp'", APP)
+        for text in ("pairedPortalPage", "pairedPortalCard",
+                     "Connecting the other portal will not log you out.",
+                     "portalMode = 'paired'", "matches('.portal-form')"):
+            self.assertIn(text, APP)
+        for text in (".paired-portals", ".portal-connection",
+                     ".paired-other", ".portal-imported"):
+            self.assertIn(text, STUDENT_CSS)
 
 
 if __name__ == "__main__":
