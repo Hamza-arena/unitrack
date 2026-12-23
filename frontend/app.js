@@ -202,7 +202,7 @@ function pairedPortalCard(id,portal){
       <div><h2>${portal.label} · ${title}</h2><p class="portal-host">${icon('lock',14)} ${esc(new URL(portal.url).host)}</p></div>
       ${imported?'<span class="tag safe">Connected</span>':''}</div>
     ${imported?`<p class="portal-imported">${icon('check',15)} Last import ${stamp?esc(karachiStamp(new Date(stamp)).replace('T',' '))+' PKT':'saved'}</p>`:''}
-    ${id==='erp'?'<p class="erp-help">ERP ID is case-sensitive. Only recorded classes are included. Future terms stay hidden.</p>':''}
+    ${id==='erp'?'<p class="erp-help">Login ID baray haroof mein likho. Uppercase letters matter, so enter it exactly as issued. Only recorded classes are included. Future terms stay hidden.</p>':''}
     <form id="portal-form-${id}" class="portal-form" data-portal-id="${id}">
       <input type="hidden" name="uni_name" value="Superior University">
       <input type="hidden" name="portal_url" value="${portal.url}">
@@ -239,7 +239,8 @@ const PORTAL_ERRORS = {
 function portalErrorHtml(){
   if(!portalError) return '';
   const [title,help] = PORTAL_ERRORS[portalErrorCode] || ['Could not connect', portalError];
-  return `<div class="portal-alert" role="alert"><strong>${esc(title)}</strong><p>${esc(help)}</p>${portalErrorCode&&PORTAL_ERRORS[portalErrorCode]?`<small>${esc(portalError)}</small>`:''}
+  const shownHelp=/nothing was imported/i.test(help)?help:`${help} Nothing was imported.`;
+  return `<div class="portal-alert" role="alert"><strong>${esc(title)}</strong><p>${esc(shownHelp)}</p>${portalErrorCode&&PORTAL_ERRORS[portalErrorCode]?`<small>${esc(portalError)}</small>`:''}
     <button class="link wide" type="button" data-cmd="manual">Add manually</button></div>`;
 }
 function portalProgressHtml(){

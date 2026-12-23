@@ -15,7 +15,7 @@ def png_size(path: Path):
 
 class PwaTest(unittest.TestCase):
     def test_manifest_valid_and_icons_exist(self):
-        manifest = json.loads((FRONTEND / "manifest.webmanifest").read_text())
+        manifest = json.loads((FRONTEND / "manifest.webmanifest").read_text(encoding="utf-8"))
         self.assertEqual(manifest["short_name"], "UniTrack")
         self.assertEqual(manifest["display"], "standalone")
         sizes = {icon["sizes"] for icon in manifest["icons"]}
@@ -28,20 +28,20 @@ class PwaTest(unittest.TestCase):
             self.assertEqual(png_size(path), expected, icon["src"])
 
     def test_index_links_manifest_and_apple_icon(self):
-        html = (FRONTEND / "index.html").read_text()
+        html = (FRONTEND / "index.html").read_text(encoding="utf-8")
         self.assertIn('rel="manifest"', html)
         self.assertIn("apple-touch-icon", html)
         self.assertTrue((FRONTEND / "assets" / "apple-touch-icon.png").is_file())
 
     def test_service_worker_never_caches_api(self):
-        sw = (FRONTEND / "sw.js").read_text()
+        sw = (FRONTEND / "sw.js").read_text(encoding="utf-8")
         for prefix in ("/auth/", "/admin/", "/dashboard", "/portal/"):
             self.assertIn(prefix, sw)
         self.assertIn("API_PREFIXES", sw)
         self.assertIn("network only", sw)
 
     def test_app_registers_sw_only_in_secure_context(self):
-        app = (FRONTEND / "app.js").read_text()
+        app = (FRONTEND / "app.js").read_text(encoding="utf-8")
         self.assertIn("serviceWorker", app)
         self.assertIn("isSecureContext", app)
         self.assertIn("beforeinstallprompt", app)

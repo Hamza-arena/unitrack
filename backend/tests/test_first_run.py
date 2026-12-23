@@ -23,7 +23,7 @@ from unitrack.service import UniTrackService  # noqa: E402
 from test_portal_scraper import FAKE_CREDENTIAL, NOW, PORTAL, FakePortal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-APP = (ROOT / "frontend" / "app.js").read_text()
+APP = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
 
 
 class FirstRunFrontendTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class FirstRunFrontendTests(unittest.TestCase):
     def test_serve_defaults_to_no_seed(self):
         self.assertIs(inspect.signature(serve).parameters["seed"].default,
                       False)
-        run = (ROOT / "run.py").read_text()
+        run = (ROOT / "run.py").read_text(encoding="utf-8")
         self.assertIn("seed=demo", run)
         self.assertIn('"--demo" in sys.argv', run)
 

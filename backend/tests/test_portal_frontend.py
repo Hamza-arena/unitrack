@@ -3,9 +3,9 @@ import pathlib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-APP = (ROOT / "frontend" / "app.js").read_text()
-CSS = (ROOT / "frontend" / "advanced.css").read_text()
-STUDENT_CSS = (ROOT / "frontend" / "student.css").read_text()
+APP = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+CSS = (ROOT / "frontend" / "advanced.css").read_text(encoding="utf-8")
+STUDENT_CSS = (ROOT / "frontend" / "student.css").read_text(encoding="utf-8")
 
 
 class PortalFrontendTests(unittest.TestCase):
@@ -38,6 +38,11 @@ class PortalFrontendTests(unittest.TestCase):
                      "portal_rate_limited", "review_not_usable"):
             self.assertIn(code, APP)
         self.assertIn("err.code=payload.code", APP)
+        self.assertIn("Nothing was imported.", APP)
+
+    def test_erp_uppercase_hint_is_explicit(self):
+        self.assertIn("Login ID baray haroof mein likho", APP)
+        self.assertIn("Uppercase letters matter", APP)
 
     def test_review_confirm_reject_badges(self):
         for text in ("Review before import", "Confirm import",

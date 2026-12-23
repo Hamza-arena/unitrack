@@ -115,6 +115,15 @@ class PortalScraperError(ValidationError):
     code = "portal_scrape_failed"
     status = 422
 
+    def __init__(self, message: object = "") -> None:
+        # A portal request is review-only until confirmation.  Make that
+        # invariant explicit for every scraper error, including early form and
+        # URL validation failures that otherwise might sound ambiguous.
+        text = str(message)
+        if "nothing was imported" not in text.casefold():
+            text = text.rstrip(" .") + ". Nothing was imported."
+        super().__init__(text)
+
 
 class PortalLoginError(PortalScraperError):
     code = "portal_login_failed"
@@ -859,11 +868,9 @@ class PortalScraperFlow:
                 now=self.clock())
         except ValueError as exc:
             raise PortalLayoutError(str(exc)) from exc
-        if not result.snapshot.work_items:
-            raise PortalLayoutError(
-                "logged in to the LMS and read the current-term courses, "
-                "but no assignments/quizzes with due dates were found. "
-                "Nothing was imported.")
+        # An empty assignments/quizzes page is a valid Moodle state.  Keep the
+        # current-term subjects and let the review show zero work items instead
+        # of turning a genuine empty course into a connection/layout error.
         now = self.clock()
         review = ScrapeReview(
             review_id=review_id, uni_id=uni_id, student_id=student_id,

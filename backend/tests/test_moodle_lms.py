@@ -100,6 +100,25 @@ class FakeMoodleTransport:
         return resp(404, "not found")
 
 
+class EmptyWorkMoodleTransport(FakeMoodleTransport):
+    """Same recognised LMS layout, with no assignments or quizzes yet."""
+
+    def request(self, method, url, *, data=None, headers=None):
+        if "/mod/assign/index.php?id=" in url:
+            self.requests.append((method, url))
+            return PortalResponse(
+                200, url, {},
+                "<html><body><p>There are no assignments in this course</p>"
+                "</body></html>", [])
+        if "/mod/quiz/index.php?id=" in url:
+            self.requests.append((method, url))
+            return PortalResponse(
+                200, url, {},
+                "<html><body><p>There are no quizzes in this course</p>"
+                "</body></html>", [])
+        return super().request(method, url, data=data, headers=headers)
+
+
 class MoodleAdapterTests(unittest.TestCase):
     def make_flow(self):
         service = UniTrackService(":memory:", clock=lambda: NOW)
@@ -147,6 +166,27 @@ class MoodleAdapterTests(unittest.TestCase):
                             acknowledge_extracted=True)
         dash = service.dashboard(NOW, user_id="student-1")
         self.assertEqual(dash["counts"]["pending"] + dash["counts"]["missed"], 36)
+
+    def test_genuine_empty_work_items_are_reviewable(self):
+        service = UniTrackService(":memory:", clock=lambda: NOW)
+        self.addCleanup(service.close)
+        registry = AdapterRegistry(service.storage, clock=lambda: NOW)
+        flow = PortalScraperFlow(
+            service, registry, transport=EmptyWorkMoodleTransport(),
+            clock=lambda: NOW, sleeper=lambda s: None, delay_seconds=0)
+        review = flow.start_scrape(
+            "student-1", portal_key("https://lms.superior.edu.pk:443"),
+            "https://lms.superior.edu.pk/local/mycustomlogin/index.php",
+            "student1", "simulated-secret")
+        self.assertEqual(review.counts,
+                         {"subjects": 7, "work_items": 0, "attendance": 0})
+        self.assertTrue(any("0 assignments" in warning
+                            for warning in review.warnings))
+        self.assertEqual(service.list_subjects("student-1"), [])
+        flow.confirm_review(review.review_id, student_id="student-1",
+                            acknowledge_extracted=True)
+        self.assertEqual(len(service.list_subjects("student-1")), 7)
+        self.assertEqual(service.assignments(NOW, user_id="student-1"), [])
 
 
     def test_current_courses_only_everywhere(self):

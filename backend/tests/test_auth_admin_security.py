@@ -244,7 +244,7 @@ class HttpSecurityTests(unittest.TestCase):
                          "<img src=x onerror=alert(1)>")  # stored as data;
         self.assertEqual(subjects["subjects"][0]["code"], "x'; DROP TABLE users;--")
         # frontend esc() renders it as text (checked in app.js source).
-        app_js = (FRONTEND / "app.js").read_text()
+        app_js = (FRONTEND / "app.js").read_text(encoding="utf-8")
         self.assertIn("esc(u.display_name)", app_js)
         self.assertIn("esc(t.title)", app_js)
         # Login injection does not authenticate.
