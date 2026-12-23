@@ -4,6 +4,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+THEME = (ROOT / "frontend" / "theme.js").read_text(encoding="utf-8")
 CSS = (ROOT / "frontend" / "advanced.css").read_text(encoding="utf-8")
 STUDENT_CSS = (ROOT / "frontend" / "student.css").read_text(encoding="utf-8")
 
@@ -57,6 +58,11 @@ class PortalFrontendTests(unittest.TestCase):
     def test_dashboard_refresh_after_import(self):
         self.assertIn("await loadFromBackend();", APP)
         self.assertIn("navigate('overview')", APP)
+
+    def test_reference_theme_removes_legacy_saved_variant(self):
+        self.assertIn("unitrack-reference-theme-v1", THEME)
+        self.assertIn("localStorage.removeItem('unitrack-theme')", THEME)
+        self.assertIn("localStorage.getItem('unitrack-theme') || 'light'", THEME)
 
     def test_paired_lms_erp_forms_share_one_student_session(self):
         self.assertIn('id="portal-form-' + '${id}"', APP)

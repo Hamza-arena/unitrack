@@ -150,3 +150,18 @@
 
 - No real Superior portal, credentials, password, CAPTCHA or OTP was used. All browser coverage uses simulated pages.
 - No deployment or merge into `main` was performed.
+
+## Reference theme cleanup
+
+| Task | Status | Files changed |
+| --- | --- | --- |
+| Remove the legacy saved dark-theme preference that kept the previous design visible | Done | `frontend/theme.js` |
+| Invalidate the previous service-worker shell cache | Done | `frontend/sw.js` (`v15`) |
+| Keep the reference light UI and all existing features | Done | Existing workspace components preserved |
+
+### Verification
+
+- Browser migration check with a preloaded `unitrack-theme=dark` — **theme became `light`; legacy saved value became `null`**.
+- `python -m unittest backend.tests.test_portal_frontend` — **9 tests, OK**.
+- `node --check frontend/app.js` and `node --check frontend/portal.js` — **passed**.
+- `git diff --check` — **passed**.
