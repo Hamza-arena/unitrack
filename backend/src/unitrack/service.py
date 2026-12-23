@@ -6,6 +6,7 @@ all rules live here and in the calculator/notifications modules.
 from __future__ import annotations
 
 import hashlib
+import re
 from uuid import uuid4
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
@@ -154,7 +155,11 @@ class UniTrackService:
             return (s.source, s.external_id) in current
 
         def norm(value):
-            return " ".join((value or "").casefold().split())
+            text = " ".join((value or "").casefold().split())
+            # Superior ERP may expose the same course with a trailing
+            # ``-lecture``/``-lab`` label while Moodle has already removed
+            # that delivery suffix from its display name.
+            return re.sub(r"(?:\s*[-_/]\s*(?:lecture|lab))+$", "", text)
 
         # Match within a single institution. Retakes, labs and ambiguous
         # matches must never inherit another course's tasks by association.
@@ -177,7 +182,11 @@ class UniTrackService:
                    if not current_only or s.source == "manual" or active(s)}
         for lms_id, records in partners.items():
             if len(records) == 1 and lms_id in aliases:
-                aliases[lms_id] = aliases[records[0].id] = records[0]
+                # Moodle is the canonical display source for a paired course:
+                # ERP delivery labels such as ``-lecture``/``-lab`` must not
+                # leak into the merged course name.
+                canonical = aliases[lms_id]
+                aliases[lms_id] = aliases[records[0].id] = canonical
         return aliases
 
     def _visible_subjects(self, user_id):

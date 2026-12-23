@@ -10,6 +10,7 @@ import sys
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -258,6 +259,30 @@ class ErpAdapterTests(unittest.TestCase):
         keys = service.storage.current_course_keys("student-1")
         self.assertIn(("superior-university-pk", "moodle-course-53517"),
                       keys)
+
+    def test_erp_delivery_suffix_does_not_duplicate_lms_course(self):
+        from unitrack.adapters import SourceSnapshot, SourceSubject
+        flow, service, _transport = self.make_flow()
+        service.import_snapshot(SourceSnapshot(
+            source="superior-university-pk",
+            subjects=[SourceSubject("moodle-course-53517",
+                                    "Machine Learning (Theory)",
+                                    "CAI601420")]),
+            now=NOW, user_id="student-1")
+        service.storage.set_current_courses(
+            "student-1", "superior-university-pk", ["moodle-course-53517"])
+        erp_rows = [(101, "CAI601420", "Machine Learning (Theory)-lecture", 20, 18),
+                    *CURRENT[1:]]
+        with patch(__name__ + ".CURRENT", erp_rows):
+            review = self.scrape(flow)
+        flow.confirm_review(review.review_id, student_id="student-1",
+                            acknowledge_extracted=True)
+        names = [s.name for s in service.list_subjects("student-1")]
+        self.assertEqual(names.count("Machine Learning (Theory)"), 1)
+        report = [r for r in service.attendance_report("student-1")
+                  if r["subject_name"] == "Machine Learning (Theory)"]
+        self.assertEqual(len(report), 1)
+        self.assertEqual(report[0]["percentage"], 90.0)
 
     def test_current_lms_and_erp_keep_manual_courses_and_hide_retakes(self):
         from unitrack.adapters import SourceSnapshot, SourceSubject, SourceWorkItem
