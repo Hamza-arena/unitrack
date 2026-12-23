@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from unitrack.erp_odoo import (  # noqa: E402
     is_future_term, parse_attendance_cards, parse_attendance_detail)
-from unitrack.portal_scraper import PortalResponse, PortalScraperFlow  # noqa: E402
+from unitrack.portal_scraper import (PortalLoginError, PortalResponse,
+                                     PortalScraperFlow)  # noqa: E402
 from unitrack.registry import AdapterRegistry, portal_key  # noqa: E402
 from unitrack.service import UniTrackService  # noqa: E402
 
@@ -112,6 +113,21 @@ class FakeErpTransport:
                 raise AssertionError(
                     "future-term detail page must never be fetched")
         return resp(404, "not found")
+
+
+class RejectingErpTransport(FakeErpTransport):
+    """ERP fixture that rejects a bad second-portal login."""
+
+    def request(self, method, url, *, data=None, headers=None):
+        if method == "POST" and url.endswith("/web/login") \
+                and data.get("password") == "wrong-secret":
+            self.requests.append((method, url))
+            return PortalResponse(
+                401, url, {},
+                '<form method="post" action="/web/login">'
+                '<input name="login" type="text">'
+                '<input name="password" type="password"></form>', [])
+        return super().request(method, url, data=data, headers=headers)
 
 
 class ErpAdapterTests(unittest.TestCase):
@@ -353,6 +369,36 @@ class ErpAdapterTests(unittest.TestCase):
                 self.assertEqual(sum(r["present_classes"] for r in report), 40)
                 self.assertEqual(len(flow.enrollment(uid)["imported_at"]), 2)
                 self.assertEqual(service.list_subjects("student-2"), [])
+
+    def test_failed_second_portal_preserves_first_import(self):
+        from test_moodle_lms import FakeMoodleTransport
+        flow, service, _transport = self.make_flow()
+        lms = PortalScraperFlow(
+            service, AdapterRegistry(service.storage, clock=lambda: NOW),
+            transport=FakeMoodleTransport(), clock=lambda: NOW,
+            sleeper=lambda _: None, delay_seconds=0)
+        lms_review = lms.start_scrape(
+            "student-1", portal_key("https://lms.superior.edu.pk:443"),
+            "https://lms.superior.edu.pk/local/mycustomlogin/index.php",
+            "student1", "simulated-secret")
+        lms.confirm_review(lms_review.review_id, student_id="student-1",
+                           acknowledge_extracted=True)
+        before = service.dashboard(NOW, user_id="student-1")
+        erp = PortalScraperFlow(
+            service, AdapterRegistry(service.storage, clock=lambda: NOW),
+            transport=RejectingErpTransport(), clock=lambda: NOW,
+            sleeper=lambda _: None, delay_seconds=0)
+        with self.assertRaises(PortalLoginError):
+            erp.start_scrape(
+                "student-1", portal_key("https://erp.superior.edu.pk:443"),
+                "https://erp.superior.edu.pk/web/login", "TEST-ERP-001",
+                "wrong-secret")
+        after = service.dashboard(NOW, user_id="student-1")
+        self.assertEqual(after["counts"], before["counts"])
+        self.assertEqual(after["last_updated_utc"], before["last_updated_utc"])
+        self.assertEqual(len(service.assignments(NOW, user_id="student-1")), 36)
+        self.assertEqual(len(service.attendance_report("student-1")), 7)
+        self.assertEqual(len(lms.enrollment("student-1")["imported_at"]), 1)
 
 
 if __name__ == "__main__":
