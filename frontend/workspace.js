@@ -190,6 +190,9 @@ function weeklyChart(){
         <path d="${curve} V100 H0 Z" fill="url(#wash)"/>
         ${enrolled.total?`<path d="M0 ${100-percentage(enrolled)}h600" class="att-guide" vector-effect="non-scaling-stroke"/>`:''}
         <path d="${curve}" fill="none" stroke="url(#lineInk)" stroke-width="2.6" vector-effect="non-scaling-stroke"/>
+        <circle class="graph-beacon" r="3.5" fill="#fff" stroke="#536cf0" stroke-width="2" aria-hidden="true">
+          <animateMotion dur="5.5s" repeatCount="indefinite" path="${curve}"/>
+        </circle>
       </svg>
       ${days.map((d,i)=>`<button style="--x:${i*100/6}%;--point:${values[i]/100}" data-cmd="chart-day" data-id="${dateId(d.date)}"
         aria-label="${fullDate(d.date)}, ${d.tasks} tasks and ${d.events} events"><i></i>

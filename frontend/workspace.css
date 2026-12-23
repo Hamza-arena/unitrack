@@ -407,3 +407,44 @@ html .sidebar button[aria-current],html[data-theme=dark] .sidebar button[aria-cu
   .board .focus-detail img{width:30%}
   #dock button{font-size:10.5px}
 }
+
+/* Reference-matched visual system: crisp blue workspace, white cards and
+   responsive motion that stays truthful to the stored data. */
+:root{
+  --ink:#111827;--muted:#536176;--line:#d9dfeb;--paper:#f7f9fc;
+  --accent:#3649ca;--green:#3649ca;--teal:#5b70ec;
+  --grad:linear-gradient(110deg,#3649ca,#536df0);
+  --grad-soft:linear-gradient(120deg,#eef2ff,#f8f5ff 58%,#eef3ff);
+  --pale:#edf1ff;--glass:#ffffffee;--card-bg:#fff;--field-bg:#fff;
+  --rail:#e7ebf3;--positive:#087a4f;--positive-bg:#ddf7e8;
+  --caution:#a55b00;--caution-bg:#fff0d0;--negative:#b8323c;
+  --negative-bg:#ffe5e5;--violet:#7a62e8;
+  --shadow:0 1px 3px #24345b12,0 5px 16px #24345b0a;
+  --shadow-lg:0 18px 50px #24345b1c;
+}
+html[data-theme=dark]{
+  --ink:#f2f5ff;--muted:#b5bfd4;--line:#34405c;--paper:#101626;
+  --accent:#9eaeff;--green:#9eaeff;--teal:#8094ff;
+  --grad:linear-gradient(110deg,#465bd9,#6679ed);--grad-soft:linear-gradient(120deg,#202b4b,#2f2d50);
+  --pale:#252f55;--glass:#192136ee;--card-bg:#192136;--field-bg:#141c2e;
+  --rail:#303a53;--positive:#82e4b4;--positive-bg:#143e34;
+  --caution:#ffcf8d;--caution-bg:#493423;--negative:#ffb3b2;
+  --negative-bg:#522d38;--violet:#b7a5ff;
+  --shadow:0 1px 4px #0003;--shadow-lg:0 18px 50px #0005;
+}
+html .primary,html[data-theme=dark] .primary{background:var(--grad);}
+html .hero,html[data-theme=dark] .hero{background:var(--grad-soft);}
+html .hero h1{background:linear-gradient(100deg,#172554,#3649ca 62%,#7659db);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+html[data-theme=dark] .hero h1{background:linear-gradient(100deg,#f4f6ff,#aebcff);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+html .plot-area>svg .graph-beacon{
+  filter:drop-shadow(0 2px 4px #3649ca66);
+  transform-box:fill-box;transform-origin:center;
+}
+@media(prefers-reduced-motion:no-preference){
+  body:not(.still) .graph-beacon{animation:graph-beacon-pulse 1.35s ease-in-out infinite}
+}
+@keyframes graph-beacon-pulse{0%,100%{opacity:.72;transform:scale(.82)}50%{opacity:1;transform:scale(1.22)}}
+html.still .graph-beacon,body.still .graph-beacon{display:none}
+@media(prefers-reduced-motion:reduce){.graph-beacon{display:none!important}}
