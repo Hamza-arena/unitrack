@@ -796,12 +796,15 @@ function render(){
   const views = {overview,chutti:chuttiPage,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,
     portal:typeof window.uniTrackPortal==='function'&&window.localPortalPage?window.localPortalPage:portalPage,
     login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
+  const outputViews=new Set(['overview','tasks','attendance','chutti','calendar']);
+  const lockedOutput=typeof requiresSuperiorPair==='function'&&requiresSuperiorPair()&&outputViews.has(view);
   document.body.classList.toggle('signed-out',['login','signup','change-password'].includes(view));
   document.title = `UniTrack · ${pages[view]||({admin:'Admin portal',signup:'Create account','change-password':'Change password'})[view]||'Sign in'}`;
   header();
   $('#screen').className='wrap page-in '+view;
+  const screenBody=lockedOutput?portalPairGate():views[view]();
   $('#screen').innerHTML=(loadError&&currentUser?`<div class="load-error" role="alert">${icon('alert',17)}
-    <span>Couldn’t load your latest data. Check your connection.</span><button class="link" data-cmd="sync">Retry</button></div>`:'')+views[view]();
+    <span>Couldn’t load your latest data. Check your connection.</span><button class="link" data-cmd="sync">Retry</button></div>`:'')+screenBody;
   setAbsences(absences);
 }
 function navigate(page,metric=''){
@@ -918,7 +921,8 @@ const commands = {
     }else{
       portalMode='custom'; portalForm={uni_name:enrollment.university||'',portal_url:''};
     }
-    render();
+    if(view==='portal') render();
+    else navigate('portal');
     if(matchMedia('(min-width: 801px)').matches) $('#portal-form input:not([type=hidden])')?.focus({preventScroll:true});
   },
   'skip-second-portal'(){

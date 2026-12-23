@@ -22,6 +22,22 @@
 - `node --check frontend/app.js` and `node --check frontend/workspace.js` — **passed**.
 - `git diff --check` — **passed**.
 
+## Superior two-portal output gate
+
+| Task | Status | Files changed |
+| --- | --- | --- |
+| Hide student dashboard output until both Superior LMS and ERP are confirmed | Done | `frontend/workspace.js`, `frontend/app.js` |
+| Keep non-Superior single-portal accounts working | Done | `frontend/workspace.js` |
+| Provide a clear ERP action from the locked state without logging out LMS | Done | `frontend/workspace.js`, `frontend/advanced.css` |
+| Verify the lock and final combined output | Done | `backend/check_phase2_browser.cjs`, `backend/tests/test_portal_frontend.py` |
+
+### Verification
+
+- Hosted simulated browser check — **passed** at **1280px and 390px**. After LMS-only confirmation, the dashboard showed the lock screen, no `.dashboard-heading` rendered, and the ERP button opened the second-portal form. After ERP confirmation, the combined dashboard retained LMS tasks and showed ERP attendance.
+- `python -m unittest backend.tests.test_portal_frontend` — **10 tests, OK**.
+- `node --check frontend/app.js`, `node --check frontend/workspace.js`, and `node --check frontend/portal.js` — **passed**.
+- `git diff --check` — **passed**.
+
 ### Screenshots
 
 - Before desktop: [docs/screenshots/phase1-before-desktop.png](docs/screenshots/phase1-before-desktop.png)
@@ -60,6 +76,7 @@
 
 - Before first connection: [docs/screenshots/phase2-before-desktop.png](docs/screenshots/phase2-before-desktop.png)
 - After first portal / optional prompt: [docs/screenshots/phase2-after-first.png](docs/screenshots/phase2-after-first.png)
+- LMS-only output gate: [docs/screenshots/phase2-gated-single-portal.png](docs/screenshots/phase2-gated-single-portal.png)
 - After both portals (desktop): [docs/screenshots/phase2-after-desktop.png](docs/screenshots/phase2-after-desktop.png)
 - After both portals (mobile): [docs/screenshots/phase2-after-mobile.png](docs/screenshots/phase2-after-mobile.png)
 

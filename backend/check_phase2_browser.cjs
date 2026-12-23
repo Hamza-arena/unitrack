@@ -32,7 +32,16 @@ const port=process.env.PAIR_PORT; let browser;
   assert.equal(await page.locator('#portal-form-erp').count(),0,
     'the shortcut must still require review acknowledgement');
   await q('#portal-ack').check();
-  await q('[data-cmd=portal-confirm-and-add-second]').click();
+  await q('[data-cmd=portal-confirm]').click();
+  await q('[data-cmd=add-second-portal]').waitFor();
+  await q('[data-cmd=skip-second-portal]').click();
+  await q('.portal-pair-gate').waitFor();
+  assert.match(await q('.portal-pair-gate').innerText(),/ERP.*Missing/i,
+    'dashboard output must remain locked until ERP is connected');
+  assert.equal(await page.locator('.dashboard-heading').count(),0,
+    'dashboard content must not render with only LMS connected');
+  await shot('phase2-gated-single-portal');
+  await q('.portal-pair-gate [data-cmd=add-second-portal]').click();
   await q('#portal-form-erp').waitFor();
   assert.equal(await page.locator('.portal-connection.connected').count(),1,
     'the confirmed LMS must stay connected while ERP is added');

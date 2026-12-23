@@ -93,6 +93,37 @@ function portalStatus(){
     ${icon('next',17)}</span></button>`;
 }
 
+function superiorPairReady(){
+  return importedPortal(superiorPortals.lms.url) && importedPortal(superiorPortals.erp.url);
+}
+
+function requiresSuperiorPair(){
+  // Only the known Superior LMS/ERP pairing is gated. Other universities may
+  // legitimately use one portal and keep the existing single-portal flow.
+  return enrollment.university==='superior-university-pk' && !superiorPairReady();
+}
+
+function portalPairGate(){
+  const lms=importedPortal(superiorPortals.lms.url);
+  const erp=importedPortal(superiorPortals.erp.url);
+  const next=erp?'lms':'erp';
+  const label=next.toUpperCase();
+  return `<section class="portal-pair-gate card" role="status" aria-labelledby="portal-pair-gate-title">
+    <div class="portal-pair-lock">${icon('link',25)}</div>
+    <div class="portal-pair-gate-copy">
+      <p class="eyebrow">Superior University · two portals required</p>
+      <h1 id="portal-pair-gate-title">Connect LMS and ERP to unlock your dashboard</h1>
+      <p>UniTrack keeps assignments from LMS and attendance from ERP together for the same student. Dashboard output stays hidden until both sources are confirmed.</p>
+      <div class="portal-pair-progress" aria-label="Portal connection progress">
+        <span class="${lms?'done':''}">${icon(lms?'check':'tasks',15)} LMS · ${lms?'Connected':'Missing'}</span>
+        <span class="${erp?'done':''}">${icon(erp?'check':'attendance',15)} ERP · ${erp?'Connected':'Missing'}</span>
+      </div>
+      <button class="primary" data-cmd="add-second-portal">${icon('link',17)} Connect ${label} now</button>
+      <small>Your first portal remains connected. Each portal has its own login and review.</small>
+    </div>
+  </section>`;
+}
+
 function dial(value,content,style=''){
   // Rotate a circular gradient; the cap and the sweep use the same exact value.
   const amount=Math.max(0,Math.min(100,value||0));

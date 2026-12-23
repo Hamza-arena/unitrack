@@ -5,6 +5,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
 THEME = (ROOT / "frontend" / "theme.js").read_text(encoding="utf-8")
+WORKSPACE = (ROOT / "frontend" / "workspace.js").read_text(encoding="utf-8")
 CSS = (ROOT / "frontend" / "advanced.css").read_text(encoding="utf-8")
 STUDENT_CSS = (ROOT / "frontend" / "student.css").read_text(encoding="utf-8")
 
@@ -52,6 +53,8 @@ class PortalFrontendTests(unittest.TestCase):
                      "Need attendance from ERP too?",
                      "portal-confirm-and-add-second"):
             self.assertIn(text, APP)
+        for text in ("portal-pair-gate", "Dashboard output stays hidden"):
+            self.assertIn(text, WORKSPACE + (ROOT / "frontend" / "app.js").read_text(encoding="utf-8"))
         self.assertIn("/portal/scrape/confirm", APP)
         self.assertIn("/portal/scrape/reject", APP)
 
@@ -63,6 +66,10 @@ class PortalFrontendTests(unittest.TestCase):
         self.assertIn("unitrack-reference-theme-v1", THEME)
         self.assertIn("localStorage.removeItem('unitrack-theme')", THEME)
         self.assertIn("localStorage.getItem('unitrack-theme') || 'light'", THEME)
+
+    def test_superior_output_requires_both_portals(self):
+        self.assertIn("requiresSuperiorPair", APP + WORKSPACE)
+        self.assertIn("Connect LMS and ERP to unlock your dashboard", WORKSPACE)
 
     def test_paired_lms_erp_forms_share_one_student_session(self):
         self.assertIn('id="portal-form-' + '${id}"', APP)
