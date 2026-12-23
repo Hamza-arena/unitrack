@@ -135,9 +135,12 @@ class PortalBrowser:
     def status(self):
         last = self.sync.service.storage.last_updated()
         adapter = self.sync.registry.active_adapter(self.sync.source) if self.sync.source else None
+        links = (self.sync.service.storage.portal_links(self.sync.student, self.sync.source)
+                 if self.sync.source else [])
         return {"profile": self.sync.student, "demo": self.demo, "connected": self.approved,
                 "headers": HEADERS, "aliases": self.saved.get("aliases", {}),
                 "url": self.entry, "account": self._account_label(),
+                "origins": [link["origin"] for link in links],
                 "requiresMarker": bool(self.saved.get("marker")),
                 "canSchedule": self.approved and bool(self.marker),
                 "timezone": adapter.parser_config.timezone_name if adapter else "Asia/Karachi",
@@ -184,7 +187,11 @@ class PortalBrowser:
         source = university_id(origin)
         if self.sync.source and source != self.sync.source:
             if args.get("add_second") is True:
-                self.sync.allow_pairing(source)
+                self.sync.allow_pairing(
+                    source,
+                    confirm_same_university=(
+                        args.get("confirm_same_university") is True or
+                        str(args.get("confirm_same_university", "")).casefold() == "true"))
             elif not self.sync.service.storage.portal_link(self.sync.student, source):
                 raise ValidationError(
                     "Choose Add second portal before signing in to another address.")
@@ -214,6 +221,10 @@ class PortalBrowser:
         if not self.selected:
             raise ValidationError("Open a task or attendance page and use manual selection.")
         preview = await self._preview(args)
+        if not info.get("student"):
+            preview.setdefault("notes", []).append(
+                "Student identity could not be verified on this portal. "
+                "Check the account before confirming the import.")
         # A matching ID, reviewed structure and complete snapshot are all
         # required for unattended imports on a new session.
         if (info["student"] and self.saved.get("marker") and preview["reused"]
@@ -305,7 +316,8 @@ class PortalBrowser:
         origin = portal_origin(self.selected[0][1])
         if not self.entry or portal_origin(self.entry) != origin:
             self.entry = origin + "/"
-        options = {"aliases": self.aliases, "marker": self._marker_digest(), "entry": self.entry}
+        options = {"aliases": self.aliases, "marker": self._marker_digest(), "entry": self.entry,
+                   "portal_origin": origin}
         result = self.sync.confirm(options)
         self.saved = options
         self.approved = True

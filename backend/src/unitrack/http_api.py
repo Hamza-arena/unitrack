@@ -40,6 +40,13 @@ _PUBLIC_POSTS = {"/auth/signup", "/auth/login"}
 _MAX_BODY = 64 * 1024
 
 
+def _is_api_path(path: str) -> bool:
+    """Match API routes without mistaking a static file such as portal.js for /portal."""
+    return any(path == prefix.rstrip("/") or
+               path.startswith(prefix.rstrip("/") + "/")
+               for prefix in _API_PREFIXES)
+
+
 def _subject_dict(subject: Subject) -> dict:
     return {"id": subject.id, "name": subject.name, "code": subject.code,
             "teacher": subject.teacher, "source": subject.source,
@@ -174,7 +181,7 @@ class _Handler(BaseHTTPRequestHandler):
                                             "password": DEMO_STUDENT_PASSWORD}
                 self._send(200, health)
                 return
-            if not parsed.path.startswith(_API_PREFIXES):
+            if not _is_api_path(parsed.path):
                 if self._send_static(parsed.path):
                     return
                 self._send(404, {"error": "not found"})

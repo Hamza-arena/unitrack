@@ -764,16 +764,20 @@ class PortalScraperFlow:
         # by supplying its spelling. The ordinary reset rules still apply.
         pair = data.get("pair_with_existing") is True or \
             str(data.get("pair_with_existing", "")).casefold() == "true"
+        confirm_pair = data.get("confirm_same_university") is True or \
+            str(data.get("confirm_same_university", "")).casefold() == "true"
         return self.start_scrape(
             student, source, url, data["username"], data["password"],
             user_id=student,
-            pair_with_existing=pair)
+            pair_with_existing=pair,
+            confirm_same_university=confirm_pair)
 
     def start_scrape(self, student_id: str, uni_id: str, portal_url: str,
                      username: str, portal_secret: str, *,
                      user_id: Optional[str] = None,
                      timezone_name: str = "Asia/Karachi",
-                     pair_with_existing: bool = False) -> ScrapeReview:
+                     pair_with_existing: bool = False,
+                     confirm_same_university: bool = False) -> ScrapeReview:
         """Log in, crawl, generate/reuse the adapter, return a review.
 
         Imports nothing.  ``portal_secret`` is used only inside this
@@ -790,18 +794,31 @@ class PortalScraperFlow:
         enrolled = self.registry.student_uni(student_id)
         db = self.service.storage
         paired_institution = None
+        linked = db.portal_link(owner, uni_id)
         if enrolled and enrolled != institution_id(uni_id):
             # A generic second portal is accepted only when the user has
             # explicitly selected the optional pairing action.  The domain is
             # never guessed and no other account is affected.
-            if not pair_with_existing:
+            if linked and linked.get("institution") == enrolled:
+                paired_institution = enrolled
+            elif not pair_with_existing:
                 raise PortalScraperError(
                     f"Your account is linked to {enrolled}. Choose 'Add second portal' "
                     "to link another address, or reset the university. Nothing was imported.")
-            paired_institution = enrolled
+            elif not confirm_same_university:
+                raise PortalScraperError(
+                    "Confirm that both displayed portal addresses belong to the same "
+                    "university before linking the second portal. Nothing was imported.")
+            else:
+                paired_institution = enrolled
         elif enrolled:
-            paired_institution = db.portal_link(owner, uni_id)
-            paired_institution = (paired_institution or {}).get("institution")
+            paired_institution = (linked or {}).get("institution")
+        if enrolled and paired_institution:
+            linked_sources = db.linked_sources(owner, paired_institution)
+            if uni_id not in linked_sources and len(linked_sources) >= 2:
+                raise PortalScraperError(
+                    "UniTrack allows at most two portals for one university account. "
+                    "Nothing was imported.")
         origin = _origin_key(url)
         if (self.service.storage.portal_origin(uni_id) not in (None, origin)
                 or (uni_id in PAIRED_PORTALS and PAIRED_PORTALS[uni_id].origin != origin)):
@@ -923,12 +940,17 @@ class PortalScraperFlow:
         # current-term subjects and let the review show zero work items instead
         # of turning a genuine empty course into a connection/layout error.
         now = self.clock()
+        warnings = list(result.warnings)
+        if not portal_identity:
+            warnings.append(
+                "Student identity could not be verified on this portal. "
+                "Check the account before confirming the import.")
         review = ScrapeReview(
             review_id=review_id, uni_id=uni_id, student_id=student_id,
             adapter_version=MOODLE_ADAPTER_VERSION, reused_existing=True,
             regenerated=False, landing_path=_display_path(landing_url),
             pages_crawled=result.pages_crawled, snapshot=result.snapshot,
-            validation=None, warnings=result.warnings, created_at=now,
+            validation=None, warnings=warnings, created_at=now,
             timezone_name=timezone_name, user_id=user_id,
             expires_at=now + self.review_ttl, builtin_adapter=True,
             paired_institution=paired_institution, portal_identity=portal_identity)
@@ -957,12 +979,17 @@ class PortalScraperFlow:
         except ValueError as exc:
             raise PortalLayoutError(str(exc)) from exc
         now = self.clock()
+        warnings = list(result.warnings)
+        if not portal_identity:
+            warnings.append(
+                "Student identity could not be verified on this portal. "
+                "Check the account before confirming the import.")
         review = ScrapeReview(
             review_id=review_id, uni_id=uni_id, student_id=student_id,
             adapter_version=ERP_ADAPTER_VERSION, reused_existing=True,
             regenerated=False, landing_path=_display_path(landing_url),
             pages_crawled=result.pages_crawled, snapshot=result.snapshot,
-            validation=None, warnings=result.warnings, created_at=now,
+            validation=None, warnings=warnings, created_at=now,
             timezone_name=timezone_name, user_id=user_id,
             expires_at=now + self.review_ttl, builtin_adapter=True,
             paired_institution=paired_institution, portal_identity=portal_identity)
@@ -1413,6 +1440,10 @@ class PortalScraperFlow:
                          paired_institution: Optional[str] = None,
                          portal_identity: Optional[str] = None) -> ScrapeReview:
         warnings = list(crawl.warnings)
+        if not portal_identity:
+            warnings.append(
+                "Student identity could not be verified on this portal. "
+                "Check the account before confirming the import.")
         if crawl.skipped_cross_origin:
             warnings.append(
                 f"{crawl.skipped_cross_origin} link(s) to other websites "

@@ -32,23 +32,23 @@
 ### Not verified
 
 - No real university portals, credentials, CAPTCHA or OTP were used. Portal/backend/database code was not changed in Phase 1.
-- Phase 2 two-portal work has not started; it requires separate approval.
+- Phase 2 was later approved; the initial status table is superseded by the follow-up section below.
 
-## Phase 2 — Two-portal connection (`portal-pairing`)
+## Phase 2 — Two-portal connection (`portal-pairing`, initial report — corrected below)
 
 | Task | Status | Files changed |
 | --- | --- | --- |
-| Offer one portal first, then “Add second portal (optional)” with skip | Done | `frontend/app.js`, `frontend/student.css` |
-| Keep portal sessions, reviews, origins and sync timestamps independent | Done | `portal.py`, `backend/src/unitrack/portal_browser.py`, `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/storage.py` |
-| Scope links to the UniTrack account/profile; never infer a second domain | Done | `backend/src/unitrack/storage.py`, `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/portal_sync.py` |
-| Stop on different explicit student IDs before importing | Done | `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/storage.py` |
+| Offer one portal first, then “Add second portal (optional)” with skip | Partial (initial claim; completed in follow-up) | `frontend/app.js`, `frontend/student.css` |
+| Keep portal sessions, reviews, origins and sync timestamps independent | Partial (initial claim; restart coverage added in follow-up) | `portal.py`, `backend/src/unitrack/portal_browser.py`, `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/storage.py` |
+| Scope links to the UniTrack account/profile; never infer a second domain | Partial (initial claim; max-two and confirmation gates added in follow-up) | `backend/src/unitrack/storage.py`, `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/portal_sync.py` |
+| Stop on different explicit student IDs before importing | Partial (initial claim; missing-ID review warning added in follow-up) | `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/storage.py` |
 | Match linked courses by existing external ID, code or normalised name without duplicates | Done | `backend/src/unitrack/portal_scraper.py` |
 | Preserve the first portal after a failed second login or review | Done | `backend/src/unitrack/portal_scraper.py`, `backend/tests/test_portal_pairing_phase2.py` |
-| Preserve CAPTCHA/OTP and password hygiene; bump frontend cache | Done | `backend/src/unitrack/portal_scraper.py`, `frontend/sw.js` (`v11`) |
+| Preserve CAPTCHA/OTP and password hygiene; bump frontend cache | Partial (initial claim; cache is now `v12`) | `backend/src/unitrack/portal_scraper.py`, `frontend/sw.js` |
 
 ### Verification
 
-- `python -m unittest discover -s backend/tests` — **212 tests, OK** (elevated run was needed for Windows temporary SQLite fixtures).
+- Initial baseline: `python -m unittest discover -s backend/tests` — **212 tests, OK** (the initial report did not include the follow-up regressions below).
 - `node backend/tests/workspace.cjs` — **9/9 passed**.
 - `node backend/tests/deadlines.cjs` — **3/3 passed**.
 - `node backend/tests/attendance.cjs` — **6/6 passed**.
@@ -67,3 +67,28 @@
 
 - No real university portal, password, CAPTCHA or OTP was used; all browser checks used injected simulated pages.
 - No production deployment or merge to `main` was performed. The branch must be reviewed before any next phase.
+
+## Phase 2 follow-up — portal pairing fixes
+
+| Task | Status | Files changed |
+| --- | --- | --- |
+| Add second action in the local `portal.py` UI; send `add_second=true` and require same-university confirmation | Done | `portal.py`, `frontend/portal.js`, `frontend/index.html`, `frontend/app.js` |
+| Persist each confirmed link and allow a linked second source to update without pairing again | Done | `backend/src/unitrack/portal_sync.py`, `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/portal_browser.py` |
+| Keep non-Superior second-portal action available after reload/Skip for now | Done | `frontend/app.js`, `frontend/portal.js` |
+| Enforce at most two account-scoped portals and show both addresses before confirmation | Done | `backend/src/unitrack/storage.py`, `frontend/app.js`, `frontend/portal.js` |
+| Warn when either portal has no visible student ID | Done | `backend/src/unitrack/portal_scraper.py`, `backend/src/unitrack/portal_browser.py` |
+| Add failing-first regression, restart, and real-button `portal.py` browser checks | Done | `backend/tests/test_portal_pairing_followups.py`, `backend/tests/test_portal_pairing_ui_followups.py`, `backend/check_portal_pairing_ui.py` |
+
+### Follow-up verification
+
+- `python -m unittest discover -s backend/tests -v` — **219 tests, OK** (elevated run for Windows temporary SQLite fixtures).
+- `python -m unittest backend.tests.test_portal_pairing_followups backend.tests.test_portal_pairing_ui_followups -v` — **7 tests, OK**.
+- `.venv/Scripts/python.exe backend/check_portal_pairing_ui.py` — **passed** through the real local `portal.js` buttons, with simulated LMS/ERP pages and a second `private_app` restart; no real credentials or portals.
+- `.venv/Scripts/python.exe backend/check_phase2_browser.py` — **passed** the tracked hosted UI check at **1280px and 390px**, including the visible same-university address confirmation.
+- `node --check frontend/app.js`, `node --check frontend/portal.js`, and `python -m py_compile` — **passed**.
+- Existing browser checks remain simulated; no CAPTCHA/OTP was bypassed and no portal password was stored or logged.
+
+### Follow-up screenshots
+
+- Before local pairing: [docs/screenshots/phase2-followup-before.png](docs/screenshots/phase2-followup-before.png)
+- After both local portals: [docs/screenshots/phase2-followup-after.png](docs/screenshots/phase2-followup-after.png)

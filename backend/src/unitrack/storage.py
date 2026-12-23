@@ -755,6 +755,13 @@ class Storage:
             if conflict and (conflict["institution"] != institution or
                              conflict["source"] != source):
                 raise ValidationError("This portal address is already linked to another portal.")
+            if not existing:
+                count = conn.execute(
+                    "SELECT COUNT(*) AS count FROM portal_links "
+                    "WHERE user_id=? AND institution=?", (user_id, institution)).fetchone()["count"]
+                if count >= 2:
+                    raise ValidationError(
+                        "UniTrack allows at most two portals for one university account.")
             conn.execute(
                 "INSERT OR IGNORE INTO portal_links(user_id,institution,source,origin) "
                 "VALUES(?,?,?,?)", (user_id, institution, source, origin))
@@ -770,6 +777,14 @@ class Storage:
             "SELECT source FROM portal_links WHERE user_id=? AND institution=?",
             (user_id, institution))
         return {str(row["source"]) for row in rows}
+
+    def portal_links(self, user_id: str, institution: str) -> list[dict]:
+        """Return the account-scoped portal links in stable display order."""
+        rows = self.read_all(
+            "SELECT user_id,institution,source,origin FROM portal_links "
+            "WHERE user_id=? AND institution=? ORDER BY rowid",
+            (user_id, institution))
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _portal_identity_key(user_id: str, institution: str) -> str:

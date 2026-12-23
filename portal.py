@@ -13,10 +13,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "backend" / "src"))
 
-from unitrack.http_api import dashboard_data, make_server
+from unitrack.http_api import make_server
 from unitrack.models import ValidationError
 from unitrack.portal_browser import PortalBrowser
 from unitrack.service import UniTrackService
+
+
+def dashboard_data(service, user_id=None):
+    """Return dashboard data for the bound local profile after an import."""
+    return service.dashboard(user_id=user_id or service.bound_student or "local")
 
 
 async def demo_portal(route):
@@ -38,11 +43,14 @@ async def demo_portal(route):
 
 
 @asynccontextmanager
-async def private_app(browser, service, profile, demo):
+async def private_app(browser, service, profile, demo, portal_route=None):
     # Only the dashboard page can contact this server. University pages run
     # in their own temporary context without the binding or dashboard key.
+    # The local dashboard binding is the only privileged path.  The current
+    # HTTP server already protects API routes with its auth layer; no separate
+    # dashboard-key argument is needed (and older servers do not accept one).
     key = secrets.token_urlsafe(32)
-    server = make_server(service, port=0, static_dir=ROOT / "frontend", dashboard_key=key)
+    server = make_server(service, port=0, static_dir=ROOT / "frontend")
     base = f"http://127.0.0.1:{server.server_port}/"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -52,6 +60,8 @@ async def private_app(browser, service, profile, demo):
                                                service_workers="block")
             if demo:
                 await portal.route("**/*", demo_portal)
+            elif portal_route:
+                await portal.route("**/*", portal_route)
             return PortalBrowser(portal, service, profile, demo)
 
         # Keep one browser context (and in-memory cookie jar) per explicitly
@@ -72,6 +82,10 @@ async def private_app(browser, service, profile, demo):
             if source["frame"] != app.main_frame or app.url != base:
                 return {"error": "Open the UniTrack dashboard."}
             args = args or {}
+            # The local portal page uses this explicit flag for the optional
+            # second connector; it is never inferred from a hostname.
+            if command == "login" and args.get("add_second") is True:
+                args["add_second"] = True
             requested = args.get("portal_origin") or args.get("origin")
             if not requested and command == "login":
                 requested = args.get("url")

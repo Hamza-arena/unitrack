@@ -174,6 +174,10 @@ class PortalSync:
             if settings.timezone_name != config.timezone_name:
                 self.service.update_settings(replace(settings, timezone_name=config.timezone_name))
             imported = self._import(capture, school)
+            portal_origin = (options or {}).get("portal_origin") if options else None
+            if portal_origin:
+                self.service.storage.link_portal(
+                    self.student, school, source, portal_origin)
         self.source = school
         self.active_source = source
         self.reviewed_ids = reviewed_ids
@@ -196,8 +200,11 @@ class PortalSync:
         self.reviewed_ids = current_ids
         return result
 
-    def allow_pairing(self, source: str) -> None:
+    def allow_pairing(self, source: str, *, confirm_same_university: bool = False) -> None:
         """Record the user's explicit choice to add a second address."""
+        if not confirm_same_university:
+            raise ValidationError(
+                "Confirm that both portal addresses belong to the same university first.")
         self._pairing_sources.add(source)
 
     def _import(self, capture, school=None):
@@ -209,7 +216,7 @@ class PortalSync:
                                                   user_id=self.student)
             self.service.storage.touch_last_updated(
                 self.service.now(), source=capture.source, user_id=self.student)
-            return result
+            return result.to_dict()
         engine = SyncEngine(self.service, self.registry, capture, clock=self.service.now)
         outcome = engine.sync_student(self.student, capture.source)
         if outcome.status != "ok":

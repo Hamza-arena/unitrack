@@ -54,7 +54,7 @@ class PortalPairingPhase2Tests(unittest.TestCase):
         self.confirm(first)
         second = self.form(
             "alice", "https://erp.northgate.example/login",
-            pair_with_existing=True)
+            pair_with_existing=True, confirm_same_university=True)
         self.assertEqual(second.paired_institution, first.uni_id)
         self.confirm(second)
         self.assertEqual(self.flow.enrollment("alice")["origins"], [
@@ -72,7 +72,8 @@ class PortalPairingPhase2Tests(unittest.TestCase):
         self.confirm(first)
         with self.assertRaises(PortalLoginError):
             self.form("alice", "https://erp.northgate.example/login",
-                      password="wrong", pair_with_existing=True)
+                      password="wrong", pair_with_existing=True,
+                      confirm_same_university=True)
         self.assertEqual(self.flow.enrollment("alice")["origins"],
                          ["https://lms.northgate.example:443"])
         self.assertEqual(len(self.service.list_subjects("alice")), 3)
@@ -87,7 +88,7 @@ class PortalPairingPhase2Tests(unittest.TestCase):
         first = self.form("alice", "https://lms.northgate.example/login")
         self.confirm(first)
         second = self.form("alice", "https://erp.northgate.example/login",
-                           pair_with_existing=True)
+                           pair_with_existing=True, confirm_same_university=True)
         with self.assertRaises(ReviewError):
             self.confirm(second)
         self.assertEqual(self.flow.enrollment("alice")["origins"],

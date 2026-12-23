@@ -195,6 +195,16 @@ function portalCredentialField(portalId,label,name,type,placeholder){
       ${type==='password'?`<button type="button" class="square" data-cmd="reveal" data-id="${inputId}" aria-label="Show password">${icon('eye',18)}</button>`:''}
     </div></div>`;
 }
+function portalPairConfirmHtml(){
+  const origins=(enrollment.origins||[]).slice(0,2);
+  return `<div class="portal-pair-confirm" role="group" aria-labelledby="portal-pair-title">
+    <strong id="portal-pair-title">Confirm the linked university</strong>
+    <ul>${origins.map(origin=>`<li>${esc(origin)}</li>`).join('')}
+      <li id="portal-pair-new">New portal address: enter it above</li></ul>
+    <label><input id="portal-same-university" name="confirm_same_university" type="checkbox" value="true" required>
+      I confirm these portal addresses belong to the same university.</label>
+  </div>`;
+}
 function pairedPortalCard(id,portal,withForm=true){
   const origin=portalOrigin(portal.url);
   const imported=Boolean(origin);
@@ -211,6 +221,7 @@ function pairedPortalCard(id,portal,withForm=true){
       <input type="hidden" name="portal_url" value="${portal.url}">
       ${portalCredentialField(id,'Portal username / email','username','text','Your student ID or email')}
       ${portalCredentialField(id,'Portal password','password','password','Your portal password')}
+      ${portalPairing&&activePortal===id&&!imported?portalPairConfirmHtml():''}
       ${activePortal===id?portalErrorHtml()+portalProgressHtml():''}
       <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy&&activePortal===id?'Connecting…':(imported?'Update ':'Connect ')+portal.label} ${icon('arrow',17)}</button>
     </form>
@@ -549,11 +560,12 @@ function portalPage(){
         ${enrollment.university&&!enrollment.confirmed?'<button class="link" data-cmd="change-university">Change university</button>':''}
         ${!window.isSecureContext?'<p class="network-note">This connection uses plain HTTP. Open UniTrack on the host PC at 127.0.0.1 or use HTTPS before entering a portal password.</p>':''}
         <form id="portal-form">
-          ${portalPairing?'<input type="hidden" name="pair_with_existing" value="true">':''}
+          ${portalPairing?'<input type="hidden" name="pair_with_existing" value="true"><input type="hidden" name="add_second" value="true">':''}
           ${selected?`<input type="hidden" name="uni_name" value="Superior University"><input type="hidden" name="portal_url" value="${selected.url}">`:
             `<label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="Your university" autocomplete="organization"></label>
             <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>`}
           ${selected===superiorPortals.erp?'<p class="erp-help">Enter your ERP ID exactly as issued. Uppercase letters matter. Only recorded classes are imported, excluding future terms.</p>':''}
+          ${portalPairing?portalPairConfirmHtml():''}
           ${portalBusy?'':fieldBox('Portal username / email','username','text',
             '<input id="field-username" name="username" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Your student ID or email">')+
             fieldBox('Portal password','password','password',
@@ -769,7 +781,9 @@ function skeleton(){
   $('#screen').innerHTML='<div class="skeleton" aria-label="Loading"><div class="sk sk-hero"></div><div class="sk sk-row"></div><div class="sk sk-row"></div></div>';
 }
 function render(){
-  const views = {overview,chutti:chuttiPage,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,portal:portalPage,login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
+  const views = {overview,chutti:chuttiPage,tasks:tasksPage,attendance:attendancePage,calendar:calendarPage,settings:settingsPage,
+    portal:typeof window.uniTrackPortal==='function'&&window.localPortalPage?window.localPortalPage:portalPage,
+    login:loginPage,signup:signupPage,'change-password':changePasswordPage,admin:adminPage};
   document.body.classList.toggle('signed-out',['login','signup','change-password'].includes(view));
   document.title = `UniTrack · ${pages[view]||({admin:'Admin portal',signup:'Create account','change-password':'Change password'})[view]||'Sign in'}`;
   header();
@@ -1123,7 +1137,8 @@ const commands = {
       <label>Subject<select name="course">${courseOptions(focusCourse)}</select></label>
       <label>Duration in minutes<input type="number" name="duration" value="${duration}" min="1" max="90" required></label>
       <button class="primary wide">Set and reset timer</button></form>`);
-  }
+  },
+  ...(typeof window.uniTrackPortal==='function'?(window.portalCommands||{}):{})
 };
 document.addEventListener('click',e=>{
   const button=e.target.closest('button');
@@ -1144,6 +1159,10 @@ document.addEventListener('keydown',e=>{
   }
 });
 document.addEventListener('input',e=>{
+  if(e.target.name==='portal_url'){
+    const preview=$('#portal-pair-new');
+    if(preview) preview.textContent='New portal address: '+(e.target.value.trim()||'enter it above');
+  }
   if(e.target.id==='absences')setAbsences(Number(e.target.value));
   if(e.target.id==='admin-q'){
     adminSearch.q = e.target.value.trim();
@@ -1286,6 +1305,8 @@ async function loadFromBackend(){
     events.splice(0,events.length,...calendar.events.map(e=>({
       id:e.id,name:e.title,date:new Date(e.starts_at),detail:e.detail})));
     enrollment=link;
+    if(link.confirmed && (link.origins||[]).length<2) portalPairOffer=true;
+    if((link.origins||[]).length>=2) portalPairOffer=false;
     if(link.university==='superior-university-pk'&&!portalForm.portal_url){
       const next=Object.values(superiorPortals).find(p=>!importedPortal(p.url))||superiorPortals.lms;
       portalForm={uni_name:'Superior University',portal_url:next.url};
@@ -1401,6 +1422,14 @@ document.addEventListener('submit',async e=>{
     portalForm={uni_name:data.uni_name||'',portal_url:data.portal_url||''};
     const owner=currentUser;
     data.uni_id=(data.uni_name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+    if(portalPairing){
+      data.pair_with_existing='true';
+      data.add_second='true';
+      if(data.confirm_same_university!=='true'){
+        portalError='Confirm that both portal addresses belong to the same university.';
+        portalErrorCode=''; render(); return;
+      }
+    }
     if(!data.uni_id||!data.portal_url?.trim()||!data.username?.trim()||!data.password){
       portalError=!data.uni_id?'Enter your university name.':!data.portal_url?.trim()?'Enter the portal link.':!data.username?.trim()?'Enter your portal username / email.':'Enter your portal password.';
       portalErrorCode=''; render(); return;
@@ -1459,6 +1488,13 @@ document.addEventListener('submit',async e=>{
   }
 });
 async function boot(){
+  if(typeof window.uniTrackPortal==='function'){
+    currentUser={display_name:'Local profile',email:'Local browser profile'};
+    view='portal';
+    render();
+    startPortal();
+    return;
+  }
   try{prefs.motion=localStorage.getItem('unitrack-motion')!=='false';}catch{}
   document.body.classList.toggle('still',!prefs.motion);
   try{

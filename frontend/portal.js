@@ -1,6 +1,7 @@
 // Loaded by the local dashboard. Only portal.py supplies the browser binding.
 const portalState = {tabs:[], message:'', error:'', busy:false, review:null,
-  timezone:'Asia/Karachi', dateOrder:'auto', url:'', marker:'', schedule:null, aliases:{}, headers:[]};
+  timezone:'Asia/Karachi', dateOrder:'auto', url:'', marker:'', schedule:null, aliases:{}, headers:[],
+  origins:[], addingSecond:false, sameUniversity:false};
 
 function portalRefresh(){
   const p=portalState;
@@ -31,7 +32,7 @@ function portalResults(){
     <p>Check the account, dates, task types and attendance against your portal. Later syncs update matching records, including local task statuses.</p>
     <button class="primary wide" data-cmd="portal-confirm">Confirm and import ${icon('check',17)}</button>`;
 }
-function portalPage(){
+function localPortalPage(){
   const p=portalState;
   const caption=p.demo?'Offline demo · Changes last until you close this window.':
     'Local profile · '+esc(p.profile||'')+' · Only use your own account on a portal that permits this access.';
@@ -42,8 +43,17 @@ function portalPage(){
       <h2>${p.connected?'University account':'Sign in with your university'}</h2>
       <p>Enter your password and any verification codes only on your university’s website. UniTrack reads visible student details, tasks and attendance after sign-in.</p>
       ${p.demo?'':`<label>University home address<input id="portal-url" type="url" value="${esc(p.url)}" placeholder="https://lms.example.edu" autocomplete="off"></label>`}
-      ${p.connected?'<button class="link wide" data-cmd="portal-logout">End university session</button>':
-        `<button class="primary wide" data-cmd="portal-login" ${p.busy?'disabled':''}>${p.demo?'Sign in to sample university':'Sign in & sync'} ${icon('arrow',17)}</button>`}
+      ${p.connected?`<button class="link wide" data-cmd="portal-logout">End university session</button>
+        ${p.origins.length<2?`<button class="primary wide" data-cmd="portal-add-second">Add second portal (optional)</button>`:''}`:
+        `${p.addingSecond?'':`<button class="primary wide" data-cmd="portal-login" ${p.busy?'disabled':''}>${p.demo?'Sign in to sample university':'Sign in & sync'} ${icon('arrow',17)}</button>`}
+        ${p.origins.length===1?`<button class="link wide" data-cmd="portal-add-second">Add second portal (optional)</button>`:''}`}
+      ${p.addingSecond?`<div class="portal-pair-confirm" role="group" aria-labelledby="portal-pair-title">
+        <strong id="portal-pair-title">Confirm the linked university</strong>
+        <ul>${p.origins.slice(0,2).map(origin=>`<li>${esc(origin)}</li>`).join('')}<li id="portal-pair-new">New portal address: enter it above</li></ul>
+        <label><input id="portal-same-university" type="checkbox" ${p.sameUniversity?'checked':''}>
+          I confirm these portal addresses belong to the same university.</label>
+        <button class="primary wide" data-cmd="portal-login" ${p.busy?'disabled':''}>Connect second portal ${icon('arrow',17)}</button>
+      </div>`:''}
       <details class="portal-aliases portal-manual" ${p.manual?'open':''}><summary>Manual setup &amp; column options</summary>
       <p>Use this if your portal needs a different date format or the data pages were not found.</p>
       <button class="link" data-cmd="portal-open">Open a portal tab ${icon('arrow',17)}</button>
@@ -89,6 +99,7 @@ function schedulePortal(enabled){
 }
 document.addEventListener('change',event=>{
   if(event.target.id==='portal-auto') schedulePortal(event.target.checked);
+  if(event.target.id==='portal-same-university') portalState.sameUniversity=event.target.checked;
 });
 document.addEventListener('input',event=>{
   if(!event.target.closest('.portal-columns') || event.target.id==='portal-auto') return;
@@ -113,6 +124,14 @@ async function portalAction(command){
   if(command==='preview'){ schedulePortal(false); p.connected=false; }
   const args={url:p.url,tabs:p.tabs.filter(t=>t.checked).map(t=>t.key),aliases:p.aliases,
     timezone:p.timezone,dateOrder:p.dateOrder,marker:p.marker};
+  if(command==='login' && p.addingSecond){
+    if(!p.sameUniversity){
+      p.busy=false; p.error='Confirm that both portal addresses belong to the same university.';
+      render(); return;
+    }
+    args.add_second=true;
+    args.confirm_same_university=true;
+  }
   if(view==='portal'){
     if(!p.signing) $('.portal-feedback').textContent=command==='sync'?'Refreshing portal pages…':'Working…';
     $('.portal-columns').inert=true;
@@ -136,6 +155,7 @@ async function portalAction(command){
     }else{
       if(command!=='open') Object.assign(p,result);
       if(command==='open') p.message='After signing in, return here and click List tabs.';
+      if(command==='login') p.addingSecond=false;
       if(result.import){
         p.review=null;
         const info=result.import;
@@ -163,6 +183,12 @@ async function portalAction(command){
 const portalCommands={
   'portal-view':()=>navigate('portal'),
   'portal-cancel':()=>window.uniTrackPortal('cancel'),
+  'portal-add-second':()=>{portalState.addingSecond=true; portalState.sameUniversity=false; portalState.error=''; render();},
   ...Object.fromEntries(['login','logout','open','tabs','preview','confirm','sync'].map(key=>['portal-'+key,()=>portalAction(key)]))
 };
 function startPortal(){portalAction('status');}
+
+// app.js uses these only when portal.py has installed its private binding.
+// The normal hosted dashboard keeps using its account-scoped HTTP flow.
+window.localPortalPage=localPortalPage;
+window.portalCommands=portalCommands;
