@@ -162,6 +162,10 @@ let activePortal='';
 let portalPairOffer=false;
 let portalPairing=false;
 let portalEdit='';
+// Set only when the user chooses the review-page shortcut.  The current
+// preview is still confirmed first; this flag merely continues to the
+// independent second-portal form after a successful import.
+let continueToSecondPortal=false;
 const superiorPortals = {
   lms:{label:'LMS',detail:'Assignments & quizzes',symbol:'tasks',url:'https://lms.superior.edu.pk/local/mycustomlogin/index.php'},
   erp:{label:'ERP',detail:'Attendance',symbol:'attendance',url:'https://erp.superior.edu.pk/web/login'}
@@ -582,6 +586,9 @@ function portalPage(){
   const quizzes=r.work_items.filter(i=>i.kind==='quiz').length;
   const splitTasks=r.builtin_adapter&&r.counts.work_items>0;
   const warnings=r.warnings||[];
+  const canContinueToSecond=portalMode==='paired'&&!r.manual&&(enrollment.origins||[]).length<2;
+  const currentPortalLabel=activePortal==='erp'?'ERP':'LMS';
+  const nextPortalLabel=currentPortalLabel==='LMS'?'ERP':'LMS';
   return `<section class="portal-hero"><h1>Review before import</h1>
     <p>Check these numbers against your ${r.manual?'file':'portal'}. Nothing is saved until you confirm.</p>
     ${r.portal_origin?`<strong>${esc(portalForm.uni_name)} · ${esc(new URL(r.portal_origin).host)}</strong>`:''}
@@ -602,6 +609,11 @@ function portalPage(){
   ${warnings.length?`<div class="import-notes"><p>${icon('alert',16)} ${esc(warnings[0])}</p>
     ${warnings.length>1?`<details><summary>Read ${warnings.length-1} more import notes</summary>
       ${warnings.slice(1).map(w=>`<p>${esc(w)}</p>`).join('')}</details>`:''}</div>`:''}
+  ${canContinueToSecond?`<section class="card paired-review-next" role="status">
+    <div><h2>Need attendance from ERP too?</h2>
+      <p>Superior keeps ${currentPortalLabel==='LMS'?'assignments and quizzes in LMS':'attendance in ERP'}. Confirm this ${currentPortalLabel} review, then UniTrack will open the ${nextPortalLabel} login for the same student. The first portal stays connected.</p></div>
+    <button class="secondary" data-cmd="portal-confirm-and-add-second" ${portalBusy?'disabled':''}>${icon('link',17)} Confirm ${currentPortalLabel} and add ${nextPortalLabel}</button>
+  </section>`:''}
   <section class="card review-subjects"><h2>Subjects found</h2><div class="subject-grid">
     ${r.subjects.map(s=>`<div class="menu-item">${icon('layers')}<span><strong>${esc(s.name)}</strong>
       <small>${esc([s.code||s.external_id,s.teacher].filter(Boolean).join(' · '))}</small></span></div>`).join('')}</div></section>
@@ -829,7 +841,7 @@ function endSession(){
   portalError=''; portalErrorCode=''; portalForm={uni_name:'',portal_url:''};
   portalMode='paired';
   activePortal='';
-  portalPairOffer=false; portalPairing=false; portalEdit='';
+  portalPairOffer=false; portalPairing=false; portalEdit=''; continueToSecondPortal=false;
   resetSimulation();
   lastUpdate=null; loadError=false; limit=75; focusCourse=0; duration=25;
   sheet.replaceChildren();
@@ -915,6 +927,17 @@ const commands = {
     // add the second address without starting over.
     portalPairing=false; navigate('overview');
   },
+  'portal-confirm-and-add-second'(){
+    if(portalBusy || !portalReview) return;
+    if(!$('#portal-ack')?.checked){
+      notify('Please tick the check box after verifying the numbers.');
+      return;
+    }
+    // Reuse the normal confirmation path so acknowledgement, server-side
+    // review validation and the no-data-on-failure guarantees stay identical.
+    continueToSecondPortal=true;
+    commands['portal-confirm']();
+  },
   'review-kind'(id){
     document.querySelectorAll('[data-cmd=review-kind]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
     document.querySelectorAll('#review-work [data-kind]').forEach(row=>row.hidden=id!=='all'&&row.dataset.kind!==id);
@@ -969,6 +992,8 @@ const commands = {
     if(!portalReview||portalBusy) return;
     const owner=currentUser;
     if(!$('#portal-ack')?.checked){ notify('Please tick the check box after verifying the numbers.'); return; }
+    const continueAfterImport=continueToSecondPortal;
+    continueToSecondPortal=false;
     portalBusy=true; render();
     try{
       await api('/portal/scrape/confirm',{method:'POST',body:JSON.stringify(
@@ -982,13 +1007,18 @@ const commands = {
       const loaded=await loadFromBackend();
       if(owner!==currentUser) return;
       const other=Object.entries(superiorPortals).find(([,p])=>!importedPortal(p.url));
-      if(loaded&&!manual&&enrollment.confirmed&&!addingSecond &&
-          (enrollment.university==='superior-university-pk'||
-           enrollment.university!=='superior-university-pk')){
-        portalPairOffer=true;
+      if(loaded&&!manual&&enrollment.confirmed&&!addingSecond){
         portalBusy=false;
-        navigate('portal');
-        notify('Import saved. Add second portal (optional), or skip for now.');
+        if(continueAfterImport){
+          // This opens the existing paired flow; it never reuses the LMS
+          // credentials and cannot erase the confirmed LMS import.
+          commands['add-second-portal']();
+          notify('LMS import saved. Connect ERP for attendance.');
+        }else{
+          portalPairOffer=true;
+          navigate('portal');
+          notify('Import saved. Add second portal (optional), or skip for now.');
+        }
       }else{
         portalPairOffer=false;
         navigate('overview');

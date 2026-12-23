@@ -25,14 +25,18 @@ const port=process.env.PAIR_PORT; let browser;
   await q('#portal-form-lms [name=username]').fill('student1');
   await q('#portal-form-lms [name=password]').fill('simulated-secret');
   await q('#portal-form-lms button[type=submit]').click(); await q('#portal-ack').waitFor();
-  await q('#portal-ack').check(); await q('[data-cmd=portal-confirm]').click();
-  await q('[data-cmd=add-second-portal]').waitFor();
-  assert.equal(await page.locator('.portal-form').count(),0);
+  await q('[data-cmd=portal-confirm-and-add-second]').waitFor();
+  assert.match(await q('.paired-review-next').innerText(),/ERP/i,
+    'LMS review must offer the ERP attendance path');
+  await q('[data-cmd=portal-confirm-and-add-second]').click();
+  assert.equal(await page.locator('#portal-form-erp').count(),0,
+    'the shortcut must still require review acknowledgement');
+  await q('#portal-ack').check();
+  await q('[data-cmd=portal-confirm-and-add-second]').click();
+  await q('#portal-form-erp').waitFor();
+  assert.equal(await page.locator('.portal-connection.connected').count(),1,
+    'the confirmed LMS must stay connected while ERP is added');
   await shot('phase2-after-first');
-  await q('[data-cmd=skip-second-portal]').click(); await q('#screen.overview').waitFor();
-  await page.locator('[data-go=portal]:visible').first().click();
-  await q('[data-cmd=add-second-portal]').waitFor();
-  await q('[data-cmd=add-second-portal]').click(); await q('#portal-form-erp').waitFor();
   const pairText=await q('.portal-pair-confirm').innerText();
   assert.match(pairText,/lms\.superior\.edu\.pk/i);
   assert.match(pairText,/same university/i);
@@ -42,6 +46,11 @@ const port=process.env.PAIR_PORT; let browser;
   await q('#portal-form-erp button[type=submit]').click(); await q('#portal-ack').waitFor();
   await q('#portal-ack').check(); await q('[data-cmd=portal-confirm]').click(); await q('#screen.overview').waitFor();
   assert.equal(await page.evaluate(()=>enrollment.origins.length),2);
+  const combined=await page.evaluate(()=>({tasks:tasks.length,
+    attendance:courses.filter(c=>Number(c.total)>0).length,
+    text:document.querySelector('#screen')?.innerText||''}));
+  assert.ok(combined.tasks>0,'combined dashboard must retain LMS tasks');
+  assert.ok(combined.attendance>0,'combined dashboard must show ERP attendance');
   await overflow('phase2-after-desktop'); await shot('phase2-after-desktop');
   await page.setViewportSize({width:390,height:844}); await page.evaluate(()=>navigate('portal')); await q('.paired-portals,.portal-layout').waitFor();
   await overflow('phase2-mobile'); await shot('phase2-after-mobile');

@@ -82,6 +82,9 @@ dialog[open]{animation:ut-sheet .3s var(--ease) both}
 dialog form label,dialog form input,dialog form select{min-width:0;max-width:100%}
 dialog form [role=alert]{overflow-wrap:anywhere}
 .review-actions{display:grid;gap:10px;margin-top:18px}
+.paired-review-next{display:flex;align-items:center;gap:18px;margin:0 0 var(--gap);padding:18px 20px;border-color:color-mix(in srgb,var(--accent) 28%,var(--line))}
+.paired-review-next>div{flex:1;min-width:0}.paired-review-next h2{font-size:18px}.paired-review-next p{margin-top:5px}
+.paired-review-next .secondary{flex:none}
 .ack{display:flex!important;gap:10px;align-items:flex-start;background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:14px;cursor:pointer}
 .ack input{width:20px;height:20px;accent-color:var(--green);flex:none;margin-top:1px}
 .badge-line{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -93,6 +96,7 @@ html[data-theme=dark] nav button{color:var(--muted)}
 html[data-theme=dark] .hero h1{background:var(--grad-deep);-webkit-background-clip:text;background-clip:text}
 html[data-theme=dark] .hero p{color:var(--muted)}html[data-theme=dark] .hero b{color:var(--ink)}
 html[data-theme=dark] .date{color:var(--accent)}
+@media(max-width:800px){.paired-review-next{display:block}.paired-review-next .secondary{width:100%;margin-top:14px}}
 html[data-theme=dark] .chips button{background:var(--field-bg);color:var(--muted)}
 html[data-theme=dark] .track{background:var(--rail)}html[data-theme=dark] .ring .base{stroke:var(--rail)}
 html[data-theme=dark] .task-row+.task-row,html[data-theme=dark] .menu-item+.menu-item,html[data-theme=dark] .course-row+.course-row,html[data-theme=dark] .event+.event,html[data-theme=dark] .setting+.setting{border-color:var(--line)}

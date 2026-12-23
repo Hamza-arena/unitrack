@@ -123,3 +123,30 @@
 
 - No real university portals, credentials, passwords, tokens, cookies, CAPTCHA or OTP were used. The browser check fulfills all university responses in memory.
 - No merge or deployment to `main` was performed.
+
+## Hosted Superior LMS to ERP continuation
+
+| Task | Status | Files changed |
+| --- | --- | --- |
+| Explain the LMS/ERP problem, alternatives, selected solution and safety boundaries | Done | `PORTAL-LMS-ERP-PAIRING-SOLUTION.md` |
+| Expose an explicit second-portal action on the LMS review page | Done | `frontend/app.js`, `frontend/advanced.css`, `backend/tests/test_portal_frontend.py` |
+| Confirm the LMS review through the existing guarded endpoint before opening ERP | Done | `frontend/app.js` |
+| Keep the confirmed LMS connection while ERP is entered and reviewed separately | Done | Existing pairing flow reused; no backend or scraper changes |
+| Refresh cached frontend assets | Done | `frontend/sw.js` (`v14`) |
+| Verify the combined dashboard retains LMS tasks and shows ERP attendance | Done | `backend/check_phase2_browser.cjs` |
+
+### Verification
+
+- `.venv/Scripts/python.exe -m unittest discover -s backend/tests` — **219 tests, OK**.
+- `node --check frontend/app.js` and `node --check frontend/portal.js` — **passed**.
+- `node backend/tests/workspace.cjs` — **9/9 passed**.
+- `node backend/tests/attendance.cjs` — **6/6 passed**.
+- `node backend/tests/deadlines.cjs` — **3/3 passed**.
+- `.venv/Scripts/python.exe backend/check_phase2_browser.py` — **passed** at **1280px and 390px**. It verified the review-page ERP action, the LMS-to-ERP continuation, same-account origins, no horizontal overflow, no page/console errors, and both LMS tasks plus ERP attendance on the dashboard.
+- `.venv/Scripts/python.exe backend/check_portal_pairing_ui.py` — **passed** on rerun for local `portal.py` pairing and restart behavior. A first run reported one transient simulated 401 console response; it did not reproduce on the deterministic rerun.
+- `git diff --check` — **passed**.
+
+### Not verified
+
+- No real Superior portal, credentials, password, CAPTCHA or OTP was used. All browser coverage uses simulated pages.
+- No deployment or merge into `main` was performed.

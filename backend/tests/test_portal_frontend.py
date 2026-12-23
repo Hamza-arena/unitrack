@@ -47,7 +47,9 @@ class PortalFrontendTests(unittest.TestCase):
     def test_review_confirm_reject_badges(self):
         for text in ("Review before import", "Confirm import",
                      "Numbers look wrong", "Existing adapter reused",
-                     "Design change detected", "portal-ack"):
+                     "Design change detected", "portal-ack",
+                     "Need attendance from ERP too?",
+                     "portal-confirm-and-add-second"):
             self.assertIn(text, APP)
         self.assertIn("/portal/scrape/confirm", APP)
         self.assertIn("/portal/scrape/reject", APP)
