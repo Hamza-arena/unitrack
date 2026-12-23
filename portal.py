@@ -62,7 +62,7 @@ async def demo_portal(route):
 
 
 @asynccontextmanager
-async def private_app(browser, service, profile, demo, portal_route=None):
+async def private_app(browser, service, profile, demo, portal_route=None, page_observer=None):
     # Only the dashboard page can contact this server. University pages run
     # in their own temporary context without the binding or dashboard key.
     # The local dashboard binding is the only privileged path.  The current
@@ -81,6 +81,8 @@ async def private_app(browser, service, profile, demo, portal_route=None):
                 await portal.route("**/*", demo_portal)
             elif portal_route:
                 await portal.route("**/*", portal_route)
+            if page_observer:
+                page_observer(portal)
             return PortalBrowser(portal, service, profile, demo)
 
         # Keep one browser context (and in-memory cookie jar) per explicitly
@@ -89,6 +91,8 @@ async def private_app(browser, service, profile, demo, portal_route=None):
         active_portal = "default"
         connectors[active_portal] = await new_connector()
         ui = await browser.new_context(no_viewport=True, service_workers="block")
+        if page_observer:
+            page_observer(ui)
         app = await ui.new_page()
 
         async def local_only(route):

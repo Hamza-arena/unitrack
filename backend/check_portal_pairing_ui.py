@@ -43,6 +43,12 @@ def watch_page(page, diagnostics):
             if message.type == "error" else None)
 
 
+def watch_context(context, diagnostics):
+    context.on("page", lambda page: watch_page(page, diagnostics))
+    for page in context.pages:
+        watch_page(page, diagnostics)
+
+
 async def assert_clean(page, diagnostics, label):
     if diagnostics["pageerrors"]:
         raise AssertionError(f"{label}: pageerror(s): {diagnostics['pageerrors']}")
@@ -102,15 +108,11 @@ async def check():
             db_path = str(Path(tmp) / "pair-ui.db")
             service = UniTrackService(db_path)
             try:
+                diagnostics = {"pageerrors": [], "console": []}
                 async with private_app(browser, service, "pair-ui", False,
-                                       portal_route=fake_university) as (app, connectors):
+                                       portal_route=fake_university,
+                                       page_observer=lambda context: watch_context(context, diagnostics)) as (app, connectors):
                     app.set_default_timeout(15000)
-                    diagnostics = {"pageerrors": [], "console": []}
-                    watch_page(app, diagnostics)
-                    for connector in connectors.values():
-                        connector.context.on("page", lambda page: watch_page(page, diagnostics))
-                        for page in connector.context.pages:
-                            watch_page(page, diagnostics)
                     await app.wait_for_timeout(500)
                     if await app.locator("[data-cmd=portal-login]").count() == 0:
                         raise AssertionError("private portal UI did not load (binding=" +
@@ -166,15 +168,11 @@ async def check():
             # updates without pairing again.
             service = UniTrackService(db_path)
             try:
+                diagnostics = {"pageerrors": [], "console": []}
                 async with private_app(browser, service, "pair-ui", False,
-                                       portal_route=fake_university) as (app, connectors):
+                                       portal_route=fake_university,
+                                       page_observer=lambda context: watch_context(context, diagnostics)) as (app, connectors):
                     app.set_default_timeout(15000)
-                    diagnostics = {"pageerrors": [], "console": []}
-                    watch_page(app, diagnostics)
-                    for connector in connectors.values():
-                        connector.context.on("page", lambda page: watch_page(page, diagnostics))
-                        for page in connector.context.pages:
-                            watch_page(page, diagnostics)
                     await wait_idle(app)
                     assert len(await app.evaluate("portalState.origins")) == 2
                     # Exercise the second portal first after a restart, then
@@ -184,11 +182,20 @@ async def check():
                     await app.locator("[data-cmd=portal-login]").click()
                     await wait_idle(app)
                     await assert_dashboard(app, diagnostics, "ERP sync after restart")
+                    if not (await app.evaluate("portalState.account")).endswith("200"):
+                        raise AssertionError("ERP account label was not retained after restart")
                     assert len(await app.evaluate("portalState.origins")) == 2
                     await app.evaluate("navigate('portal')")
                     await login_and_confirm(app, "https://lms.northgate.example/", diagnostics)
                     assert len(await app.evaluate("portalState.origins")) == 2
                     await assert_dashboard(app, diagnostics, "LMS sync after restart")
+                    if not (await app.evaluate("portalState.account")).endswith("100"):
+                        raise AssertionError("LMS account label was not retained after restart")
+                    required = {"lms.northgate.example", "erp.northgate.example"}
+                    if not required.issubset(connectors):
+                        raise AssertionError(f"restart lost a portal connector: {set(connectors)}")
+                    if any(connectors[name].context.is_closed() for name in required):
+                        raise AssertionError("one portal connector closed while syncing the other")
             finally:
                 service.close()
         await browser.close()

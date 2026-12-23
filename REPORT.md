@@ -110,6 +110,7 @@
 - `node --check frontend/portal.js` and `node --check frontend/app.js` — **passed**.
 - `python -m py_compile portal.py backend/src/unitrack/*.py` (PowerShell-expanded source list) — **passed**.
 - `.venv/Scripts/python.exe backend/check_portal_pairing_ui.py` — **passed** with simulated LMS/ERP pages, different account labels (`NG-LMS-100` / `NG-ERP-200`), dashboard subject/task assertions, pageerror/console/visible-error checks, restart on the same SQLite database, and ERP-first then LMS sync.
+- The same check now attaches diagnostics to every local browser context, verifies the masked LMS/ERP account labels after restart, and confirms both named connector contexts remain open while the other portal syncs.
 - `python backend/check_phase2_browser.py` — **passed** at **1280px and 390px**; hosted web flow remained unchanged.
 - `git diff --check` — **passed**.
 
