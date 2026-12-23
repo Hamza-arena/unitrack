@@ -159,6 +159,9 @@ let portalErrorCode = '';
 let portalForm = {uni_name:'',portal_url:''};
 let portalMode = 'paired';
 let activePortal='';
+let portalPairOffer=false;
+let portalPairing=false;
+let portalEdit='';
 const superiorPortals = {
   lms:{label:'LMS',detail:'Assignments & quizzes',symbol:'tasks',url:'https://lms.superior.edu.pk/local/mycustomlogin/index.php'},
   erp:{label:'ERP',detail:'Attendance',symbol:'attendance',url:'https://erp.superior.edu.pk/web/login'}
@@ -192,7 +195,7 @@ function portalCredentialField(portalId,label,name,type,placeholder){
       ${type==='password'?`<button type="button" class="square" data-cmd="reveal" data-id="${inputId}" aria-label="Show password">${icon('eye',18)}</button>`:''}
     </div></div>`;
 }
-function pairedPortalCard(id,portal){
+function pairedPortalCard(id,portal,withForm=true){
   const origin=portalOrigin(portal.url);
   const imported=Boolean(origin);
   const stamp=origin&&enrollment.imported_at?.[origin];
@@ -203,7 +206,7 @@ function pairedPortalCard(id,portal){
       ${imported?'<span class="tag safe">Connected</span>':''}</div>
     ${imported?`<p class="portal-imported">${icon('check',15)} Last import ${stamp?esc(karachiStamp(new Date(stamp)).replace('T',' '))+' PKT':'saved'}</p>`:''}
     ${id==='erp'?'<p class="erp-help">Login ID baray haroof mein likho. Uppercase letters matter, so enter it exactly as issued. Only recorded classes are included. Future terms stay hidden.</p>':''}
-    <form id="portal-form-${id}" class="portal-form" data-portal-id="${id}">
+    ${withForm?`<form id="portal-form-${id}" class="portal-form" data-portal-id="${id}">
       <input type="hidden" name="uni_name" value="Superior University">
       <input type="hidden" name="portal_url" value="${portal.url}">
       ${portalCredentialField(id,'Portal username / email','username','text','Your student ID or email')}
@@ -211,17 +214,37 @@ function pairedPortalCard(id,portal){
       ${activePortal===id?portalErrorHtml()+portalProgressHtml():''}
       <button class="primary wide" type="submit" ${portalBusy?'disabled':''}>${portalBusy&&activePortal===id?'Connecting…':(imported?'Update ':'Connect ')+portal.label} ${icon('arrow',17)}</button>
     </form>
-    <small class="hint">Confirm your preview before importing. Your portal password is never saved.</small>
+    <small class="hint">Confirm your preview before importing. Your portal password is never saved.</small>`:
+    `<button class="link wide" data-cmd="edit-portal" data-id="${id}">${icon('refresh',16)} Update ${portal.label}</button>`}
   </section>`;
 }
 function pairedPortalPage(){
+  const lmsImported=importedPortal(superiorPortals.lms.url);
+  const erpImported=importedPortal(superiorPortals.erp.url);
+  const connected=[lmsImported?'lms':'',erpImported?'erp':''].filter(Boolean);
+  const other=connected.includes('lms')?'erp':'lms';
+  const selected=activePortal==='erp'?'erp':activePortal==='lms'?'lms':(other||'lms');
+  const cards=[pairedPortalCard('lms',superiorPortals.lms),pairedPortalCard('erp',superiorPortals.erp)];
+  let portalCards='';
+  if(!connected.length) portalCards=cards[selected==='erp'?1:0];
+  else if(connected.length===1 && portalEdit) portalCards=pairedPortalCard(portalEdit,superiorPortals[portalEdit]);
+  else if(connected.length===1 && portalPairing) portalCards=pairedPortalCard(connected[0],superiorPortals[connected[0]],false)+cards[other==='erp'?1:0];
+  else if(connected.length===1) portalCards=pairedPortalCard(connected[0],superiorPortals[connected[0]],false);
+  else portalCards=cards.join('');
+  const chooser=!connected.length?`<div class="paired-choose"><strong>Choose your first portal</strong>
+    <div class="paired-actions"><button class="secondary" data-cmd="choose-portal" data-id="lms">${icon('tasks',16)} LMS</button>
+    <button class="secondary" data-cmd="choose-portal" data-id="erp">${icon('attendance',16)} ERP</button></div></div>`:'';
+  const second=connected.length===1&&!portalPairing?`<section class="card paired-next"><h2>Add second portal (optional)</h2>
+    <p>Your ${connected[0].toUpperCase()} connection is safe. Add ${other.toUpperCase()} later with its own session, review and sync time.</p>
+    <div class="paired-actions"><button class="primary" data-cmd="add-second-portal">${icon('link',17)} Add second portal</button>
+    <button class="link" data-cmd="skip-second-portal">Skip for now</button></div></section>`:'';
   const secureNotice=!window.isSecureContext?'<p class="network-note">This is a plain HTTP connection. Use 127.0.0.1 on this PC or HTTPS before entering a portal password.</p>':'';
   return `<div class="portal-title"><div><h1>Connect university portals</h1>
-      <p>Connect one or both. Connecting the other portal will not log you out.</p></div>
+      <p>Connect one portal first. Add the second only if your university uses it. Connecting the other portal will not log you out.</p></div>
       <button class="link" data-go="overview">${courses.length||tasks.length?'Back to dashboard':'Skip for now — open empty dashboard'} ${icon('arrow',16)}</button></div>
     ${secureNotice}<div class="paired-intro"><span>${icon('cap',22)}</span><div><strong>Superior University</strong>
       <small>LMS adds assignments and quizzes. ERP adds attendance. Each portal has its own login.</small></div></div>
-    <div class="paired-portals">${pairedPortalCard('lms',superiorPortals.lms)}${pairedPortalCard('erp',superiorPortals.erp)}</div>
+    ${chooser}<div class="paired-portals">${portalCards}</div>${second}
     <section class="card paired-other"><div><h2>Other ways to add records</h2>
       <p>Only import records you have permission to store. Live portal access is unverified.</p></div>
       <div class="paired-actions"><button class="primary" data-cmd="choose-portal" data-id="custom">${icon('link',17)} Use another portal</button>
@@ -503,6 +526,15 @@ function portalPage(){
     if(portalMode==='paired' && (!enrollment.university || enrollment.university==='superior-university-pk')){
       return pairedPortalPage();
     }
+    if(portalPairOffer && enrollment.confirmed && !portalPairing){
+      return `<div class="portal-title"><div><h1>University portal</h1>
+        <p>Your first portal is connected. You can add another address without logging out.</p></div>
+        <button class="link" data-go="overview">Back to dashboard ${icon('arrow',16)}</button></div>
+        <section class="card paired-next"><h2>Add second portal (optional)</h2>
+          <p>Your existing records stay unchanged. The second portal gets its own login, review and last-sync time.</p>
+          <div class="paired-actions"><button class="primary" data-cmd="add-second-portal">${icon('link',17)} Add second portal</button>
+          <button class="link" data-cmd="skip-second-portal">Skip for now</button></div></section>`;
+    }
     const selected=Object.values(superiorPortals).find(p=>p.url===portalForm.portal_url);
     const choices=portalChoices(selected);
     const saved=selected&&enrollment.imported_at?.[portalOrigin(selected.url)];
@@ -517,6 +549,7 @@ function portalPage(){
         ${enrollment.university&&!enrollment.confirmed?'<button class="link" data-cmd="change-university">Change university</button>':''}
         ${!window.isSecureContext?'<p class="network-note">This connection uses plain HTTP. Open UniTrack on the host PC at 127.0.0.1 or use HTTPS before entering a portal password.</p>':''}
         <form id="portal-form">
+          ${portalPairing?'<input type="hidden" name="pair_with_existing" value="true">':''}
           ${selected?`<input type="hidden" name="uni_name" value="Superior University"><input type="hidden" name="portal_url" value="${selected.url}">`:
             `<label>University name<input name="uni_name" value="${esc(portalForm.uni_name)}" required placeholder="Your university" autocomplete="organization"></label>
             <label>Portal link<input name="portal_url" value="${esc(portalForm.portal_url)}" type="url" required placeholder="https://portal.your-university.edu.pk"></label>`}
@@ -782,6 +815,7 @@ function endSession(){
   portalError=''; portalErrorCode=''; portalForm={uni_name:'',portal_url:''};
   portalMode='paired';
   activePortal='';
+  portalPairOffer=false; portalPairing=false; portalEdit='';
   resetSimulation();
   lastUpdate=null; loadError=false; limit=75; focusCourse=0; duration=25;
   sheet.replaceChildren();
@@ -833,9 +867,36 @@ const commands = {
   'choose-portal'(id){
     if(portalBusy) return;
     portalMode=id==='custom'?'custom':'paired';
+    portalEdit='';
+    if(id!=='custom') activePortal=id;
     portalForm=id==='custom'?{uni_name:'',portal_url:''}:{uni_name:'Superior University',portal_url:superiorPortals[id].url};
     portalError='';portalErrorCode='';render();
     if(matchMedia('(min-width: 801px)').matches) $('#portal-form input:not([type=hidden])')?.focus({preventScroll:true});
+  },
+  'edit-portal'(id){
+    if(portalBusy || !superiorPortals[id]) return;
+    portalMode='paired'; portalEdit=id; activePortal=id;
+    portalForm={uni_name:'Superior University',portal_url:superiorPortals[id].url};
+    portalError=''; portalErrorCode=''; render();
+    if(matchMedia('(min-width: 801px)').matches) $('#portal-form input:not([type=hidden])')?.focus({preventScroll:true});
+  },
+  'add-second-portal'(){
+    if(portalBusy) return;
+    portalPairing=true; portalPairOffer=false; portalError=''; portalErrorCode='';
+    portalEdit='';
+    if(enrollment.university==='superior-university-pk'){
+      portalMode='paired';
+      const lms=importedPortal(superiorPortals.lms.url), erp=importedPortal(superiorPortals.erp.url);
+      activePortal=lms&&!erp?'erp':erp&&!lms?'lms':activePortal||'lms';
+      portalForm={uni_name:'Superior University',portal_url:superiorPortals[activePortal].url};
+    }else{
+      portalMode='custom'; portalForm={uni_name:enrollment.university||'',portal_url:''};
+    }
+    render();
+    if(matchMedia('(min-width: 801px)').matches) $('#portal-form input:not([type=hidden])')?.focus({preventScroll:true});
+  },
+  'skip-second-portal'(){
+    portalPairing=false; portalPairOffer=false; navigate('overview');
   },
   'review-kind'(id){
     document.querySelectorAll('[data-cmd=review-kind]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
@@ -873,6 +934,7 @@ const commands = {
       if(!id||id===currentUser.id){
         portalForm={uni_name:'',portal_url:''};
         enrollment={}; portalReview=null; portalError=''; portalErrorCode='';
+        portalPairOffer=false; portalPairing=false; portalEdit='';
         await loadFromBackend();
       }
       if(id) await loadAdmin();
@@ -896,15 +958,22 @@ const commands = {
         {review_id:portalReview.review_id,acknowledge_extracted:true})});
       if(owner!==currentUser) return;
       const manual=portalReview.manual;
+      const addingSecond=portalPairing;
       portalReview=null; portalError=''; portalErrorCode='';
+      portalPairing=false;
+      portalEdit='';
       const loaded=await loadFromBackend();
       if(owner!==currentUser) return;
       const other=Object.entries(superiorPortals).find(([,p])=>!importedPortal(p.url));
-      if(loaded&&!manual&&enrollment.university==='superior-university-pk'&&other){
+      if(loaded&&!manual&&enrollment.confirmed&&!addingSecond &&
+          (enrollment.university==='superior-university-pk'||
+           enrollment.university!=='superior-university-pk')){
+        portalPairOffer=true;
         portalBusy=false;
         navigate('portal');
-        notify('Import saved. Choose the other portal when you are ready.');
+        notify('Import saved. Add second portal (optional), or skip for now.');
       }else{
+        portalPairOffer=false;
         navigate('overview');
         notify(loaded?'Reviewed data imported.':'Import saved. Refresh to load your dashboard.');
       }

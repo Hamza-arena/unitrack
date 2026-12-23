@@ -9,7 +9,7 @@ from .fingerprint import layout_changed
 from .generation import assert_html_size, detect_captcha_otp, validate_config_against_sample
 from .models import ValidationError
 from .parser_config import ParserConfig, infer_parser_config
-from .registry import AdapterRegistry
+from .registry import AdapterRegistry, institution_id, institution_sources
 from .service import UniTrackService
 from .sync_engine import SyncEngine
 
@@ -70,12 +70,18 @@ class PortalSync:
         self.pending = None
         self.reviewed_ids = None
         self.source = self.registry.student_uni(student)
+        self.active_source = self.source
+        self._pairing_sources: set[str] = set()
         if service.bound_student not in (None, student):
             raise ValidationError("Use a separate local profile for this student.")
 
     def preview(self, source, pages, timezone_name="Asia/Karachi", date_order="auto"):
         self.pending = None
-        if self.source and self.source != source:
+        linked = self.source and (
+            source in institution_sources(self.source)
+            or bool(self.service.storage.portal_link(self.student, source))
+            or source in self._pairing_sources)
+        if self.source and self.source != source and not linked:
             raise ValidationError("This profile belongs to another portal. Start with a new profile.")
         if self.registry.is_manual_only(source):
             raise ValidationError("This portal requires manual import.")
@@ -144,14 +150,21 @@ class PortalSync:
         source = capture.source
         with self.service.storage.atomic():
             self.service.bind_student(self.student)
+            school = institution_id(source)
+            if self.source and self.source != source:
+                school = self.source
+                if source not in self._pairing_sources and not self.service.storage.portal_link(
+                        self.student, source) and source not in institution_sources(self.source):
+                    raise ValidationError("Select Add second portal before confirming this link.")
             if not self.source:
-                self.registry.enroll(self.student, source)
+                self.registry.enroll(self.student, school)
             result = self.registry.onboard_university(
                 source, capture.pages, actor=self.student, generator=ReviewedRules(config),
-                timezone_name=config.timezone_name)
+                timezone_name=config.timezone_name, expected_institution=school)
             if result.status == "pending_confirmation":
                 self.registry.confirm(source, result.version, actor=self.student,
-                                      acknowledge_extracted=True)
+                                      acknowledge_extracted=True,
+                                      expected_institution=school)
             active = self.registry.active_adapter(source)
             if not active or active.config != config.to_dict():
                 raise ValidationError("Portal rules changed. Review another preview.")
@@ -160,27 +173,43 @@ class PortalSync:
             settings = self.service.get_settings()
             if settings.timezone_name != config.timezone_name:
                 self.service.update_settings(replace(settings, timezone_name=config.timezone_name))
-            imported = self._import(capture)
-        self.source = source
+            imported = self._import(capture, school)
+        self.source = school
+        self.active_source = source
         self.reviewed_ids = reviewed_ids
         return imported
 
     def refresh(self, source, pages):
-        if source != self.source or not self.source or self.reviewed_ids is None:
+        if source != self.active_source or not self.source or self.reviewed_ids is None:
             raise ValidationError("Scan and confirm this portal before refreshing.")
         _check_pages(pages)
-        if not self.registry.check_layout(source, pages, actor=self.student):
+        if not self.registry.check_layout(source, pages, actor=self.student,
+                                          expected_institution=self.source):
             raise ValidationError("Portal layout changed. Scan and check a new preview.")
         config = self.registry.active_adapter(source).parser_config
         snap = _checked_snapshot(config, pages, source)
         current_ids = _record_ids(snap)
         if self.reviewed_ids - current_ids:
             raise ValidationError("Some earlier records are missing. Check the filters and scan again.")
-        result = self._import(CapturedPages(source, pages))
+        result = self._import(CapturedPages(source, pages),
+                              self.source if source != self.source else source)
         self.reviewed_ids = current_ids
         return result
 
-    def _import(self, capture):
+    def allow_pairing(self, source: str) -> None:
+        """Record the user's explicit choice to add a second address."""
+        self._pairing_sources.add(source)
+
+    def _import(self, capture, school=None):
+        if school and school != capture.source:
+            config = self.registry.active_adapter(capture.source).parser_config
+            snap = _checked_snapshot(config, capture.pages, capture.source)
+            snap = replace(snap, source=school)
+            result = self.service.import_snapshot(snap, now=self.service.now(),
+                                                  user_id=self.student)
+            self.service.storage.touch_last_updated(
+                self.service.now(), source=capture.source, user_id=self.student)
+            return result
         engine = SyncEngine(self.service, self.registry, capture, clock=self.service.now)
         outcome = engine.sync_student(self.student, capture.source)
         if outcome.status != "ok":

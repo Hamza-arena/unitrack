@@ -73,6 +73,9 @@ html[data-theme=dark] .auth-copy p{color:var(--muted)}
 .paired-intro>span{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:var(--pale);color:var(--accent);flex:none}
 .paired-intro strong,.paired-intro small{display:block}.paired-intro small{margin-top:3px}
 .paired-portals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);max-width:990px;margin:0 auto}
+.paired-choose{max-width:990px;margin:0 auto var(--gap);padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--card-bg)}
+.paired-choose strong{display:block;margin-bottom:12px}.paired-choose .secondary{margin:0}
+.paired-next{max-width:990px;margin:var(--gap) auto 0;padding:20px 22px}.paired-next h2{font-size:18px}.paired-next p{margin-top:5px}
 .portal-connection{padding:22px;min-width:0}.portal-connection.connected{border-color:#16ae8d66}
 .portal-card-head{display:flex;align-items:center;gap:12px;min-width:0}.portal-card-head>div{min-width:0;flex:1}
 .portal-card-head h2{font-size:19px}.portal-card-head .tag{margin-left:auto;white-space:nowrap}

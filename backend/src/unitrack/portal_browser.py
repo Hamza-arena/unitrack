@@ -181,8 +181,13 @@ class PortalBrowser:
     async def _login(self, args):
         url = "https://campus.example/" if self.demo else (args.get("url") or self.entry).strip()
         origin = portal_origin(url)
-        if self.sync.source and university_id(origin) != self.sync.source:
-            raise ValidationError("Sign in to this profile's university or open a different profile.")
+        source = university_id(origin)
+        if self.sync.source and source != self.sync.source:
+            if args.get("add_second") is True:
+                self.sync.allow_pairing(source)
+            elif not self.sync.service.storage.portal_link(self.sync.student, source):
+                raise ValidationError(
+                    "Choose Add second portal before signing in to another address.")
         if urlsplit(url).query or urlsplit(url).fragment:
             raise ValidationError("Enter the public university URL without a query or fragment.")
         self.approved = False
@@ -272,7 +277,9 @@ class PortalBrowser:
             raise ValidationError("Select pages from one university portal at a time.")
         origin = origins.pop()
         source = university_id(origin)
-        if self.sync.source and source != self.sync.source:
+        if self.sync.source and source != self.sync.source and \
+                source not in self.sync._pairing_sources and \
+                not self.sync.service.storage.portal_link(self.sync.student, source):
             raise ValidationError("This profile belongs to another portal. Use a different profile.")
         pages, features = {}, set()
         await self._verify_account()

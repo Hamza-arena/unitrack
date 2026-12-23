@@ -253,6 +253,14 @@ class Storage:
                     expires_at_utc TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS portal_origins (
                     uni_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
+                /* Explicit, account-scoped links for an optional second
+                   portal.  A hostname is never inferred as a pair: the
+                   row is written only when the user confirms the review. */
+                CREATE TABLE IF NOT EXISTS portal_links (
+                    user_id TEXT NOT NULL, institution TEXT NOT NULL,
+                    source TEXT NOT NULL, origin TEXT NOT NULL,
+                    PRIMARY KEY (user_id, source),
+                    UNIQUE (user_id, origin));
                 CREATE TABLE IF NOT EXISTS current_courses (
                     user_id TEXT NOT NULL, source TEXT NOT NULL,
                     external_id TEXT NOT NULL,
@@ -727,6 +735,67 @@ class Storage:
             if self.portal_origin(uni) != origin:
                 raise ValidationError("Different portal origin. Nothing was imported.")
 
+    def link_portal(self, user_id: str, institution: str, source: str,
+                    origin: str) -> None:
+        """Persist an explicitly confirmed portal link for one account.
+
+        This mapping is deliberately user-scoped.  A portal linked by one
+        UniTrack account can never alter another account's enrollment.
+        """
+        with self.transaction() as conn:
+            existing = conn.execute(
+                "SELECT institution, origin FROM portal_links "
+                "WHERE user_id=? AND source=?", (user_id, source)).fetchone()
+            if existing and (existing["institution"] != institution or
+                             existing["origin"] != origin):
+                raise ValidationError("This portal link belongs to a different confirmed account.")
+            conflict = conn.execute(
+                "SELECT institution, source FROM portal_links "
+                "WHERE user_id=? AND origin=?", (user_id, origin)).fetchone()
+            if conflict and (conflict["institution"] != institution or
+                             conflict["source"] != source):
+                raise ValidationError("This portal address is already linked to another portal.")
+            conn.execute(
+                "INSERT OR IGNORE INTO portal_links(user_id,institution,source,origin) "
+                "VALUES(?,?,?,?)", (user_id, institution, source, origin))
+
+    def portal_link(self, user_id: str, source: str) -> Optional[dict]:
+        row = self.read_one(
+            "SELECT user_id,institution,source,origin FROM portal_links "
+            "WHERE user_id=? AND source=?", (user_id, source))
+        return dict(row) if row else None
+
+    def linked_sources(self, user_id: str, institution: str) -> set[str]:
+        rows = self.read_all(
+            "SELECT source FROM portal_links WHERE user_id=? AND institution=?",
+            (user_id, institution))
+        return {str(row["source"]) for row in rows}
+
+    @staticmethod
+    def _portal_identity_key(user_id: str, institution: str) -> str:
+        # Keep arbitrary account/institution text out of metadata keys while
+        # retaining one stable identity record per account and institution.
+        import hashlib
+        digest = hashlib.sha256(f"{user_id}\x00{institution}".encode()).hexdigest()
+        return f"portal_identity:{digest}"
+
+    def portal_identity(self, user_id: str, institution: str) -> Optional[str]:
+        return self.get_metadata(self._portal_identity_key(user_id, institution))
+
+    def remember_portal_identity(self, user_id: str, institution: str,
+                                identity: str) -> None:
+        identity = str(identity).strip()
+        if not identity:
+            return
+        key = self._portal_identity_key(user_id, institution)
+        existing = self.get_metadata(key)
+        if existing and existing.casefold() != identity.casefold():
+            raise ValidationError(
+                "The LMS and ERP student IDs do not match. Nothing was imported. "
+                "Check the second portal.")
+        if not existing:
+            self.set_metadata(key, identity)
+
     def has_portal_data(self, student: str, uni: str) -> bool:
         # Includes successful imports predating two-phase enrollment.
         return self.last_updated(uni, student) is not None or bool(self.read_one(
@@ -752,6 +821,10 @@ class Storage:
                 self.touch_last_updated(now, user_id=student)
             conn.execute("DELETE FROM student_enrollments WHERE student_id=? AND uni_id=?",
                          (student, uni))
+            conn.execute("DELETE FROM portal_links WHERE user_id=? AND institution=?",
+                         (student, uni))
+            conn.execute("DELETE FROM metadata WHERE key=?",
+                         (self._portal_identity_key(student, uni),))
             conn.execute("DELETE FROM pending_enrollments WHERE student_id=?", (student,))
 
     def enroll_student(self, student_id: str, uni_id: str, now: datetime) -> None:

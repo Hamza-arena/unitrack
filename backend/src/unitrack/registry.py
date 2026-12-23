@@ -145,16 +145,19 @@ class AdapterRegistry:
         return bool(latest and latest.status == "manual_only")
 
     def _require_enrolled(self, actor: str, uni_id: str, review_id: str | None = None,
-                          version: int | None = None) -> None:
+                          version: int | None = None,
+                          expected_institution: str | None = None) -> None:
         if review_id is not None:
-            if (self.student_uni(actor) not in (None, institution_id(uni_id))
+            institution = expected_institution or institution_id(uni_id)
+            if (self.student_uni(actor) not in (None, institution)
                     or not self.storage.pending_review(actor, uni_id, review_id,
                                                        self._now(), version)):
                 raise ValidationError("Review expired or belongs to a different enrollment.")
             return
-        if self.storage.student_uni(actor) != uni_id:
+        target = expected_institution or uni_id
+        if self.storage.student_uni(actor) != target:
             raise ValidationError(
-                f"actor {actor!r} is not an enrolled student of {uni_id}; "
+                f"actor {actor!r} is not an enrolled student of {target}; "
                 "adapter changes need an enrolled student")
 
     def clear_manual_only(self, uni_id: str, *, actor: str,
@@ -209,6 +212,7 @@ class AdapterRegistry:
         expected_attendance: Optional[dict[str, tuple[int, int]]] = None,
         expected_titles: Optional[list[str]] = None,
         expected_subjects: Optional[list[str]] = None,
+        expected_institution: str | None = None,
     ) -> OnboardingResult:
         """Generate + validate an adapter for a (possibly new) university.
 
@@ -220,7 +224,8 @@ class AdapterRegistry:
         """
         uni_id = normalise_uni_id(uni_id)
         assert_html_size(html_pages)
-        self._require_enrolled(actor, uni_id, review_id)
+        self._require_enrolled(actor, uni_id, review_id,
+                               expected_institution=expected_institution)
         generator = generator or DeterministicGenerator()
         access = detect_captcha_otp(html_pages)
         now = self._now()
@@ -274,13 +279,15 @@ class AdapterRegistry:
 
     def confirm(self, uni_id: str, version: int, *, actor: str,
                 review_id: str | None = None,
-                acknowledge_extracted: bool = False) -> AdapterRecord:
+                acknowledge_extracted: bool = False,
+                expected_institution: str | None = None) -> AdapterRecord:
         """Student confirms extracted numbers look right -> activate.
 
         Any previously active version is disabled (kept for history).
         """
         uni_id = normalise_uni_id(uni_id)
-        self._require_enrolled(actor, uni_id, review_id, version)
+        self._require_enrolled(actor, uni_id, review_id, version,
+                               expected_institution=expected_institution)
         row = self.storage.get_adapter_row(uni_id, version)
         if row is None:
             raise ValidationError(f"no adapter {uni_id} v{version}")
@@ -319,9 +326,11 @@ class AdapterRegistry:
         return record
 
     def reject(self, uni_id: str, version: int, *, actor: str,
-               review_id: str | None = None) -> None:
+               review_id: str | None = None,
+               expected_institution: str | None = None) -> None:
         uni_id = normalise_uni_id(uni_id)
-        self._require_enrolled(actor, uni_id, review_id, version)
+        self._require_enrolled(actor, uni_id, review_id, version,
+                               expected_institution=expected_institution)
         row = self.storage.get_adapter_row(uni_id, version)
         if row is None:
             raise ValidationError(f"no adapter {uni_id} v{version}")
@@ -337,7 +346,8 @@ class AdapterRegistry:
 
     # -- layout change ---------------------------------------------------------
     def check_layout(self, uni_id: str, html_pages: dict[str, str],
-                     *, actor: str = "sync", review_id: str | None = None) -> bool:
+                     *, actor: str = "sync", review_id: str | None = None,
+                     expected_institution: str | None = None) -> bool:
         """True if layout still matches the active adapter.
 
         On mismatch the active adapter is marked stale (regeneration
@@ -346,7 +356,8 @@ class AdapterRegistry:
         """
         uni_id = normalise_uni_id(uni_id)
         if review_id is not None or actor != "sync":
-            self._require_enrolled(actor, uni_id, review_id)
+            self._require_enrolled(actor, uni_id, review_id,
+                                   expected_institution=expected_institution)
         active = self.active_adapter(uni_id)
         if active is None:
             return False

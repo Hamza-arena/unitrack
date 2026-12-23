@@ -54,7 +54,11 @@ async def private_app(browser, service, profile, demo):
                 await portal.route("**/*", demo_portal)
             return PortalBrowser(portal, service, profile, demo)
 
-        connector = await new_connector()
+        # Keep one browser context (and in-memory cookie jar) per explicitly
+        # selected portal.  Logging out of LMS must not close ERP's session.
+        connectors = {}
+        active_portal = "default"
+        connectors[active_portal] = await new_connector()
         ui = await browser.new_context(no_viewport=True, service_workers="block")
         app = await ui.new_page()
 
@@ -64,17 +68,31 @@ async def private_app(browser, service, profile, demo):
             await route.continue_(headers={**route.request.headers, "X-UniTrack": key})
 
         async def dispatch(source, command, args=None):
-            nonlocal connector
+            nonlocal active_portal
             if source["frame"] != app.main_frame or app.url != base:
                 return {"error": "Open the UniTrack dashboard."}
+            args = args or {}
+            requested = args.get("portal_origin") or args.get("origin")
+            if not requested and command == "login":
+                requested = args.get("url")
+            if requested:
+                try:
+                    requested = requested.split("/", 3)[2].lower()
+                except (AttributeError, IndexError):
+                    requested = active_portal
+            requested = requested or active_portal
+            if requested not in connectors:
+                connectors[requested] = await new_connector()
+            active_portal = requested
+            connector = connectors[active_portal]
             try:
                 if command == "logout":
                     if connector.lock.locked():
                         raise ValidationError("Finish the current operation before ending the session.")
                     await connector.context.close()
-                    connector = await new_connector()
+                    connectors[active_portal] = await new_connector()
                     return {}
-                result = await connector.action(command, args or {})
+                result = await connector.action(command, args)
                 if result.get("import") or (command == "status" and connector.approved):
                     result["dashboard"] = dashboard_data(service)
                 return result
@@ -91,10 +109,11 @@ async def private_app(browser, service, profile, demo):
         await app.expose_binding("uniTrackPortal", dispatch)
         await app.goto(base)
         try:
-            yield app, connector
+            yield app, connectors
         finally:
             if browser.is_connected():
-                await connector.context.close()
+                for connector in connectors.values():
+                    await connector.context.close()
                 await ui.close()
     finally:
         server.shutdown()
