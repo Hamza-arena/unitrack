@@ -21,7 +21,26 @@ from unitrack.service import UniTrackService
 
 def dashboard_data(service, user_id=None):
     """Return dashboard data for the bound local profile after an import."""
-    return service.dashboard(user_id=user_id or service.bound_student or "local")
+    uid = user_id or service.bound_student or "local"
+    # Older desktop imports went through SyncEngine's legacy ``local`` data
+    # scope. Keep those records visible to the one bound local profile while
+    # newer profile-scoped records continue to use their own id.
+    if uid != "local" and service.bound_student == uid:
+        if not service.list_subjects(user_id=uid) and not service.assignments(user_id=uid):
+            uid = "local"
+    data = service.dashboard(user_id=uid)
+    # The desktop binding has no hosted API calls for the dashboard. Include
+    # complete subject/task views so portal.js can reuse the normal app.js
+    # renderers after an import, including submitted and missed work.
+    data["subjects"] = [
+        {"id": subject.id, "name": subject.name, "code": subject.code,
+         "teacher": subject.teacher, "source": subject.source,
+         "external_id": subject.external_id}
+        for subject in service.list_subjects(user_id=uid)
+    ]
+    data["assignments"] = service.assignments(user_id=uid)
+    data["attendance"] = service.attendance_report(user_id=uid)
+    return data
 
 
 async def demo_portal(route):

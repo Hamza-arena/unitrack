@@ -3,10 +3,65 @@ const portalState = {tabs:[], message:'', error:'', busy:false, review:null,
   timezone:'Asia/Karachi', dateOrder:'auto', url:'', marker:'', schedule:null, aliases:{}, headers:[],
   origins:[], addingSecond:false, sameUniversity:false};
 
+// portal.py returns the same records that the hosted API exposes, but it does
+// not have an account token or an HTTP data endpoint. Keep the mapping here so
+// the local import follows the normal dashboard data shape and all screens use
+// the existing renderers/helpers from app.js.
+function applyBackendData(data){
+  if(!data || typeof data!=='object') return;
+  const attendance=Array.isArray(data.attendance)?data.attendance:[];
+  const attendanceBySubject=new Map(attendance.map(row=>[String(row.subject_id),row]));
+  const rawSubjects=Array.isArray(data.subjects)?data.subjects:[];
+  const rawAssignments=Array.isArray(data.assignments)?data.assignments:[];
+  const subjects=[...rawSubjects];
+  const known=new Set(subjects.map(row=>String(row.id)));
+  attendance.forEach(row=>{
+    const id=String(row.subject_id||'');
+    if(id && !known.has(id)){
+      subjects.push({id,name:row.subject_name||id,code:'',source:row.source||'portal'});
+      known.add(id);
+    }
+  });
+  rawAssignments.forEach(item=>{
+    const id=String(item.subject_id||'');
+    if(id && !known.has(id)){
+      subjects.push({id,name:item.subject_name||id,code:'',source:item.source||'portal'});
+      known.add(id);
+    }
+  });
+  const mappedCourses=subjects.map(subject=>{
+    const row=attendanceBySubject.get(String(subject.id));
+    return {id:String(subject.id),name:subject.name||String(subject.id),code:subject.code||'',
+      source:subject.source||'portal',...courseStyle(subject.name||subject.id),
+      present:Number(row?.present_classes)||0,total:Number(row?.total_classes)||0};
+  });
+  const courseById=new Map(mappedCourses.map(course=>[String(course.id),course]));
+  const mappedTasks=rawAssignments.map(item=>{
+    const due=new Date(item.deadline_utc||item.deadline_local||item.deadline);
+    if(Number.isNaN(due.getTime())) return null;
+    const course=courseById.get(String(item.subject_id))||{
+      id:String(item.subject_id||item.subject_name||'portal'),name:item.subject_name||'Portal task',code:'',
+      ...courseStyle(item.subject_name||'Portal task'),present:0,total:0};
+    return {id:item.id||item.external_id||`${course.id}-${item.title||'task'}`,course,
+      title:item.title||'Untitled task',type:item.kind==='quiz'?'Quiz':'Assignment',due,
+      done:item.status==='submitted'||item.stored_status==='submitted',
+      missed:item.status==='missed',description:item.description||''};
+  }).filter(Boolean);
+  courses=mappedCourses;
+  tasks=mappedTasks;
+  recomputeEnrolled();
+  if(data.last_updated_utc){
+    const updated=new Date(data.last_updated_utc);
+    if(!Number.isNaN(updated.getTime())) lastUpdate=updated;
+  }
+  if(typeof data.timezone==='string') portalState.timezone=data.timezone;
+  if(typeof dataSource!=='undefined') dataSource='backend';
+}
+
 function portalRefresh(){
   const p=portalState;
   return `<button class="updated" data-cmd="${p.connected?'portal-sync':'portal-view'}" ${p.busy?'disabled':''}>
-    ${icon('refresh',15)} ${p.connected?'Sync now':'University portal'}${p.last?' · '+shortDate(new Date(p.last))+' '+time(new Date(p.last)):''}</button>`;
+    ${icon('refresh',15)} ${p.connected?'Sync now':'University portal'}${p.last?' · '+shortDate(new Date(p.last))+' '+calendarTime(new Date(p.last)):''}</button>`;
 }
 function portalSummary(){
   const p=portalState;
@@ -44,6 +99,7 @@ function localPortalPage(){
       <p>Enter your password and any verification codes only on your university’s website. UniTrack reads visible student details, tasks and attendance after sign-in.</p>
       ${p.demo?'':`<label>University home address<input id="portal-url" type="url" value="${esc(p.url)}" placeholder="https://lms.example.edu" autocomplete="off"></label>`}
       ${p.connected?`<button class="link wide" data-cmd="portal-logout">End university session</button>
+        ${p.origins.length>1?`<button class="primary wide" data-cmd="portal-login">Sync another linked portal ${icon('arrow',17)}</button>`:''}
         ${p.origins.length<2?`<button class="primary wide" data-cmd="portal-add-second">Add second portal (optional)</button>`:''}`:
         `${p.addingSecond?'':`<button class="primary wide" data-cmd="portal-login" ${p.busy?'disabled':''}>${p.demo?'Sign in to sample university':'Sign in & sync'} ${icon('arrow',17)}</button>`}
         ${p.origins.length===1?`<button class="link wide" data-cmd="portal-add-second">Add second portal (optional)</button>`:''}`}

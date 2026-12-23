@@ -169,7 +169,40 @@ class PortalSync:
             if not active or active.config != config.to_dict():
                 raise ValidationError("Portal rules changed. Review another preview.")
             if options is not None:
-                self.service.storage.set_metadata("portal_options", json.dumps(options))
+                # Keep legacy top-level keys while retaining one safe option
+                # record per portal origin. A second connector must not replace
+                # the first connector's marker or entry after a restart.
+                raw = self.service.storage.get_metadata("portal_options") or "{}"
+                try:
+                    saved = json.loads(raw)
+                except (TypeError, json.JSONDecodeError):
+                    saved = {}
+                if not isinstance(saved, dict):
+                    saved = {}
+                forbidden = {"password", "passwords", "token", "tokens", "cookie", "cookies",
+                             "session", "secret", "credential", "credentials"}
+                saved = {key: value for key, value in saved.items()
+                         if str(key).casefold() not in forbidden}
+                safe = {key: value for key, value in options.items()
+                        if key in {"entry", "marker", "aliases", "portal_origin"}}
+                aliases = saved.get("aliases") if isinstance(saved.get("aliases"), dict) else {}
+                if isinstance(safe.get("aliases"), dict):
+                    aliases = {**aliases, **safe["aliases"]}
+                if aliases:
+                    safe["aliases"] = aliases
+                merged = {**saved, **safe}
+                merged["aliases"] = aliases
+                origin = safe.get("portal_origin")
+                existing_portals = saved.get("portals") if isinstance(saved.get("portals"), dict) else {}
+                portals = {
+                    str(key): {field: value for field, value in record.items()
+                               if field in {"entry", "marker", "aliases", "portal_origin"}}
+                    for key, record in existing_portals.items() if isinstance(record, dict)
+                }
+                if origin:
+                    portals[str(origin)] = dict(safe)
+                merged["portals"] = portals
+                self.service.storage.set_metadata("portal_options", json.dumps(merged))
             settings = self.service.get_settings()
             if settings.timezone_name != config.timezone_name:
                 self.service.update_settings(replace(settings, timezone_name=config.timezone_name))

@@ -1,7 +1,7 @@
 /* UniTrack service worker: offline shell only.
    API/auth responses are NEVER cached — student data must always come
    fresh from the backend, and tokens must never sit in a cache. */
-const CACHE = 'unitrack-shell-v12';
+const CACHE = 'unitrack-shell-v13';
 const SHELL = [
   '/',
   '/index.html',

@@ -124,13 +124,43 @@ class PortalBrowser:
         self.listed = {}
         self.selected = []
         self.marker = ""
-        self.saved = json.loads(service.storage.get_metadata("portal_options") or "{}")
-        self.aliases = self.saved.get("aliases", {})
+        try:
+            self.saved = json.loads(service.storage.get_metadata("portal_options") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            self.saved = {}
+        if not isinstance(self.saved, dict):
+            self.saved = {}
+        self.portal_origin = self.saved.get("portal_origin", "")
+        self.saved_for_origin = self._options_for_origin(self.portal_origin)
+        self.aliases = dict(self.saved_for_origin.get("aliases") or self.saved.get("aliases") or {})
         self.approved = False
         self.lock = asyncio.Lock()
         self.login_task = None
         self.entry = self.saved.get("entry", "")
         self.account_page = None
+
+    def _options_for_origin(self, origin):
+        """Return safe saved options for one origin, with legacy fallback.
+
+        Older databases contain one top-level record. New records retain those
+        keys and add ``portals`` keyed by origin. A top-level marker is only a
+        match for its recorded origin; it must never reject a different portal
+        account merely because another connector was saved last.
+        """
+        portals = self.saved.get("portals")
+        if isinstance(portals, dict) and origin:
+            record = portals.get(origin)
+            if isinstance(record, dict):
+                return record
+        saved_origin = self.saved.get("portal_origin")
+        if not saved_origin and self.saved.get("entry"):
+            try:
+                saved_origin = portal_origin(self.saved["entry"])
+            except ValidationError:
+                saved_origin = ""
+        if not saved_origin or not origin or saved_origin == origin:
+            return self.saved
+        return {}
 
     def status(self):
         last = self.sync.service.storage.last_updated()
@@ -138,10 +168,10 @@ class PortalBrowser:
         links = (self.sync.service.storage.portal_links(self.sync.student, self.sync.source)
                  if self.sync.source else [])
         return {"profile": self.sync.student, "demo": self.demo, "connected": self.approved,
-                "headers": HEADERS, "aliases": self.saved.get("aliases", {}),
+                "headers": HEADERS, "aliases": self.aliases,
                 "url": self.entry, "account": self._account_label(),
                 "origins": [link["origin"] for link in links],
-                "requiresMarker": bool(self.saved.get("marker")),
+                "requiresMarker": bool(self.saved_for_origin.get("marker")),
                 "canSchedule": self.approved and bool(self.marker),
                 "timezone": adapter.parser_config.timezone_name if adapter else "Asia/Karachi",
                 "last": last.isoformat() if last else None}
@@ -184,6 +214,8 @@ class PortalBrowser:
     async def _login(self, args):
         url = "https://campus.example/" if self.demo else (args.get("url") or self.entry).strip()
         origin = portal_origin(url)
+        self.portal_origin = origin
+        self.saved_for_origin = self._options_for_origin(origin)
         source = university_id(origin)
         if self.sync.source and source != self.sync.source:
             if args.get("add_second") is True:
@@ -201,7 +233,9 @@ class PortalBrowser:
         self.sync.pending = None
         self.account_page = None
         self.marker = ""
-        self.aliases = header_aliases(args.get("aliases", {}))
+        supplied_aliases = header_aliases(args.get("aliases", {}))
+        saved_aliases = self.saved_for_origin.get("aliases")
+        self.aliases = supplied_aliases or (dict(saved_aliases) if isinstance(saved_aliases, dict) else {})
         page = await self.context.new_page()
         await page.goto(url, wait_until="commit", timeout=20000)
         landing, info = await self._wait_for_login(page, origin)
@@ -227,7 +261,7 @@ class PortalBrowser:
                 "Check the account before confirming the import.")
         # A matching ID, reviewed structure and complete snapshot are all
         # required for unattended imports on a new session.
-        if (info["student"] and self.saved.get("marker") and preview["reused"]
+        if (info["student"] and self.saved_for_origin.get("marker") and preview["reused"]
                 and not preview["missing"]):
             return await self._confirm()
         return {"preview": preview, "account": self._account_label(), "url": self.entry}
@@ -235,7 +269,8 @@ class PortalBrowser:
     def _check_marker(self):
         if self.marker and not re.fullmatch(r"[\w./-]{3,80}", self.marker):
             raise ValidationError("Use a single visible student ID without spaces.")
-        if self.saved.get("marker") and self.saved["marker"] != self._marker_digest():
+        expected = self.saved_for_origin.get("marker")
+        if expected and expected != self._marker_digest():
             raise ValidationError("Use the same student ID as this profile or start a new profile.")
 
     async def _verify_account(self):
@@ -314,12 +349,19 @@ class PortalBrowser:
             self.sync.pending = None
             raise ValidationError("Data changed after the preview. Scan again.")
         origin = portal_origin(self.selected[0][1])
+        self.portal_origin = origin
         if not self.entry or portal_origin(self.entry) != origin:
             self.entry = origin + "/"
         options = {"aliases": self.aliases, "marker": self._marker_digest(), "entry": self.entry,
                    "portal_origin": origin}
         result = self.sync.confirm(options)
-        self.saved = options
+        try:
+            self.saved = json.loads(self.sync.service.storage.get_metadata("portal_options") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            self.saved = options
+        if not isinstance(self.saved, dict):
+            self.saved = options
+        self.saved_for_origin = options
         self.approved = True
         return {**self.status(), "import": result}
 
@@ -360,7 +402,13 @@ class PortalBrowser:
                     raise ValidationError("Select one to four portal tabs.")
                 self.selected = [self.listed[k] for k in keys]
                 self.account_page = None
-                self.aliases = header_aliases(args.get("aliases", {}))
+                origin = portal_origin(self.selected[0][1])
+                self.portal_origin = origin
+                self.saved_for_origin = self._options_for_origin(origin)
+                supplied_aliases = header_aliases(args.get("aliases", {}))
+                saved_aliases = self.saved_for_origin.get("aliases")
+                self.aliases = supplied_aliases or (dict(saved_aliases)
+                                                    if isinstance(saved_aliases, dict) else {})
                 self.marker = args.get("marker", "").strip()
                 self._check_marker()
                 return await self._preview(args)

@@ -92,3 +92,33 @@
 
 - Before local pairing: [docs/screenshots/phase2-followup-before.png](docs/screenshots/phase2-followup-before.png)
 - After both local portals: [docs/screenshots/phase2-followup-after.png](docs/screenshots/phase2-followup-after.png)
+
+## Desktop `portal.py` follow-up — dashboard import and restart (`portal-pairing`)
+
+| Task | Status | Files changed |
+| --- | --- | --- |
+| Define the missing desktop `applyBackendData()` mapper and reuse `app.js` render helpers | Done | `frontend/portal.js`, `portal.py` |
+| Replace the missing desktop `time()` call with the shared `calendarTime()` helper | Done | `frontend/portal.js` |
+| Keep safe `portal_options` metadata per portal origin while retaining legacy keys; different LMS/ERP labels survive restart without secrets | Done | `backend/src/unitrack/portal_browser.py`, `backend/src/unitrack/portal_sync.py` |
+| Let the local UI switch to and sync another already-linked portal without ending the other connector session | Done | `frontend/portal.js` |
+| Extend the simulated desktop browser check for page errors, console errors, visible portal errors, dashboard subjects/tasks, restart and both sync orders | Done | `backend/check_portal_pairing_ui.py` |
+| Refresh the frontend shell cache after desktop frontend changes | Done | `frontend/sw.js` (`v13`) |
+
+### Verification
+
+- `python -m unittest discover -s backend/tests` — **219 tests, OK**.
+- `node --check frontend/portal.js` and `node --check frontend/app.js` — **passed**.
+- `python -m py_compile portal.py backend/src/unitrack/*.py` (PowerShell-expanded source list) — **passed**.
+- `.venv/Scripts/python.exe backend/check_portal_pairing_ui.py` — **passed** with simulated LMS/ERP pages, different account labels (`NG-LMS-100` / `NG-ERP-200`), dashboard subject/task assertions, pageerror/console/visible-error checks, restart on the same SQLite database, and ERP-first then LMS sync.
+- `python backend/check_phase2_browser.py` — **passed** at **1280px and 390px**; hosted web flow remained unchanged.
+- `git diff --check` — **passed**.
+
+### Screenshots
+
+- Before local desktop pairing: [docs/screenshots/phase2-followup-before.png](docs/screenshots/phase2-followup-before.png)
+- After local desktop pairing/restart: [docs/screenshots/phase2-followup-after.png](docs/screenshots/phase2-followup-after.png)
+
+### Not verified
+
+- No real university portals, credentials, passwords, tokens, cookies, CAPTCHA or OTP were used. The browser check fulfills all university responses in memory.
+- No merge or deployment to `main` was performed.
