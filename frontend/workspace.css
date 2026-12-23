@@ -1,24 +1,7 @@
-/* The student workspace uses the same palette for the app shell, forms and dialogs. */
+/* Layout tokens stay here; color tokens live once in style.css. */
 :root {
-  --ink:#0e121c; --muted:#46546a; --line:#d6deea; --paper:#f6f9fc;
-  --accent:#3649cc; --green:var(--accent); --teal:#5468ea;
-  --grad:linear-gradient(108deg,#3549ce,#4053d0); --grad-soft:linear-gradient(120deg,#eef2ff,#f5f1ff);
-  --pale:#e9eeff; --glass:#fff; --card-bg:#fff; --field-bg:#fff; --rail:#e3e7ef;
-  --positive:#08733f; --positive-bg:#dcf6e5; --caution:#a64b00; --caution-bg:#ffebcd;
-  --negative:#b92d36; --negative-bg:#ffe4e4; --violet:#8667f8;
-  --shadow:0 1px 3px #1f345211,0 3px 7px #1f345204;
-  --shadow-lg:0 14px 50px #22386417;
   --gap:16px; --radius:11px; --pad:17px;
   --side:clamp(207px,17.5vw,265px); --bar:68px; --gutter:clamp(20px,1.8vw,34px);
-}
-html[data-theme=dark] {
-  --ink:#f2f5ff; --muted:#b2bed6; --line:#36425b; --paper:#101626;
-  --accent:#aab7ff; --green:var(--accent); --teal:#8498ff;
-  --grad:linear-gradient(108deg,#4559da,#4e5cd0); --grad-soft:linear-gradient(120deg,#28345a,#2f2f50);
-  --pale:#293657; --glass:#192136; --card-bg:#192136; --field-bg:#141c2e; --rail:#323e57;
-  --positive:#80e7b4; --positive-bg:#143e34; --caution:#ffce8b; --caution-bg:#493423;
-  --negative:#ffb3b2; --negative-bg:#522d38; --violet:#b5a0ff;
-  --shadow:0 1px 4px #0002; --shadow-lg:0 14px 50px #0003;
 }
 html,html body,html[data-theme=dark] body{background:var(--paper);color:var(--ink)}
 html{scroll-padding-top:calc(var(--bar) + 10px)}
@@ -152,7 +135,7 @@ html .sidebar button[aria-current],html[data-theme=dark] .sidebar button[aria-cu
 .calculator-panel h3{font-size:clamp(16px,1.39vw,22px);margin:15px 0 9px;letter-spacing:-.025em}
 .allowance-bars{display:grid;max-height:320px;overflow:auto;scrollbar-width:thin;
   scrollbar-color:var(--line) transparent;align-content:start;gap:2px}
-.allowance-bars.compact{max-height:166px;margin-bottom:auto}
+.allowance-bars.compact{max-height:none;overflow:visible;margin-bottom:auto}
 .allowance-bars button{display:block;width:100%;text-align:left;min-width:0;padding:4px 0 5px}
 .allowance-bars button:focus-visible{outline-offset:-2px}
 .bar-copy{display:flex;align-items:center;gap:9px;font-weight:540;font-size:15px;line-height:1.25}
@@ -262,7 +245,7 @@ html .sidebar button[aria-current],html[data-theme=dark] .sidebar button[aria-cu
   --center:var(--card-bg);box-shadow:var(--shadow);min-width:0;text-align:center}
 .chutti-body .dial{margin-bottom:19px}
 .chutti-body .link{margin-inline:auto}
-.chutti-body .allowance-bars{gap:4px}
+.chutti-body .allowance-bars{gap:4px;max-height:none;overflow:visible}
 .recovery-text p,.recovery-text small{margin-top:4px;display:block}
 .recovery-text p{font-size:15px}
 .safety-row{display:flex;gap:8px;width:100%;align-items:center;justify-content:space-between}
@@ -368,7 +351,7 @@ html .sidebar button[aria-current],html[data-theme=dark] .sidebar button[aria-cu
   .chutti-layout,.tracker-grid{display:block}
   .chutti-body{background:none;box-shadow:none;border:none;padding:6px 0 13px;--center:var(--paper)}
   .chutti-body .dial{margin-bottom:13px}
-  .chutti-body .allowance-bars{gap:0;max-height:247px}
+  .chutti-body .allowance-bars{gap:0;max-height:none;overflow:visible}
   .chutti-body .bar-copy{font-size:15px;gap:8px}
   .allowance-track{margin-top:4px;height:8px}
   .chutti-layout aside{gap:12px}
@@ -410,33 +393,11 @@ html .sidebar button[aria-current],html[data-theme=dark] .sidebar button[aria-cu
 
 /* Reference-matched visual system: crisp blue workspace, white cards and
    responsive motion that stays truthful to the stored data. */
-:root{
-  --ink:#111827;--muted:#536176;--line:#d9dfeb;--paper:#f7f9fc;
-  --accent:#3649ca;--green:#3649ca;--teal:#5b70ec;
-  --grad:linear-gradient(110deg,#3649ca,#536df0);
-  --grad-soft:linear-gradient(120deg,#eef2ff,#f8f5ff 58%,#eef3ff);
-  --pale:#edf1ff;--glass:#ffffffee;--card-bg:#fff;--field-bg:#fff;
-  --rail:#e7ebf3;--positive:#087a4f;--positive-bg:#ddf7e8;
-  --caution:#a55b00;--caution-bg:#fff0d0;--negative:#b8323c;
-  --negative-bg:#ffe5e5;--violet:#7a62e8;
-  --shadow:0 1px 3px #24345b12,0 5px 16px #24345b0a;
-  --shadow-lg:0 18px 50px #24345b1c;
-}
-html[data-theme=dark]{
-  --ink:#f2f5ff;--muted:#b5bfd4;--line:#34405c;--paper:#101626;
-  --accent:#9eaeff;--green:#9eaeff;--teal:#8094ff;
-  --grad:linear-gradient(110deg,#465bd9,#6679ed);--grad-soft:linear-gradient(120deg,#202b4b,#2f2d50);
-  --pale:#252f55;--glass:#192136ee;--card-bg:#192136;--field-bg:#141c2e;
-  --rail:#303a53;--positive:#82e4b4;--positive-bg:#143e34;
-  --caution:#ffcf8d;--caution-bg:#493423;--negative:#ffb3b2;
-  --negative-bg:#522d38;--violet:#b7a5ff;
-  --shadow:0 1px 4px #0003;--shadow-lg:0 18px 50px #0005;
-}
 html .primary,html[data-theme=dark] .primary{background:var(--grad);}
 html .hero,html[data-theme=dark] .hero{background:var(--grad-soft);}
-html .hero h1{background:linear-gradient(100deg,#172554,#3649ca 62%,#7659db);
+html .hero h1{background:var(--grad-deep);
   -webkit-background-clip:text;background-clip:text;color:transparent}
-html[data-theme=dark] .hero h1{background:linear-gradient(100deg,#f4f6ff,#aebcff);
+html[data-theme=dark] .hero h1{background:var(--grad-deep);
   -webkit-background-clip:text;background-clip:text;color:transparent}
 html .plot-area>svg .graph-beacon{
   filter:drop-shadow(0 2px 4px #3649ca66);

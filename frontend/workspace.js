@@ -103,13 +103,19 @@ function statusBadge(course,labels={}){
   const status=standing(course).status;
   return `<span class="flag ${statusClass(status)}">${labels[status]||status}</span>`;
 }
+function overallStatus(){
+  // A safe aggregate must not hide a subject that is below the minimum.
+  return courses.some(c=>standing(c).status==='Short')?'Short':standing(enrolled).status;
+}
+function overallStatusBadge(labels={}){
+  const status=overallStatus();
+  return `<span class="flag ${statusClass(status)}">${labels[status]||(status==='Short'?'At risk':status)}</span>`;
+}
 function allowanceTotal(){
   return courses.reduce((sum,c)=>sum+standing(c).number,0);
 }
 function bufferBadge(){
-  // An overall percentage can hide a shortfall in an individual subject.
-  if(courses.some(c=>standing(c).status==='Short'))return '<span class="flag short">At risk</span>';
-  return statusBadge(enrolled);
+  return overallStatusBadge();
 }
 const lectures=n=>n===1?'Lecture':'Lectures';
 const classWord=n=>n===1?'Class':'Classes';
@@ -140,7 +146,7 @@ function desktopHighlights(due,safe){
 function mobileHighlights(due,safe){
   return `<section class="phone-summary" aria-label="Overview">
     <button class="dial-link" data-go="attendance" aria-label="Overall attendance ${pctLabel(enrolled)}">
-      ${dial(percentage(enrolled),`<strong>${pctLabel(enrolled)}</strong>${statusBadge(enrolled,{Safe:'On track',Unknown:'No classes'})}`)}
+      ${dial(percentage(enrolled),`<strong>${pctLabel(enrolled)}</strong>${overallStatusBadge({Safe:'On track',Unknown:'No classes'})}`)}
     </button>
     <div class="quick-stats">
       <button class="surface" data-go="tasks"><h3>Tasks ${icon('list',19)}</h3><strong>${due.length} Due</strong><small>Assignments &amp; quizzes</small></button>
@@ -212,10 +218,11 @@ function scenario(course,misses){
 }
 function subjectBars(compact){
   const total=allowanceTotal(),selected=selectedSubject();
-  return `<div class="allowance-bars ${compact?'compact':''}">${courses.map((c,i)=>{
-    if(!c.total)return '';
+  const visible=compact?courses:courses.filter(c=>c.total);
+  return `<div class="allowance-bars ${compact?'compact':''}">${visible.map((c)=>{
+    const i=courses.indexOf(c);
     const stat=standing(c), width=total?100*stat.number/total:0;
-    return `<button data-cmd="simulate-subject" data-id="${i}" aria-pressed="${selected===c}" title="${esc(c.name)}">
+    return `<button ${c.total?`data-cmd="simulate-subject" data-id="${i}" aria-pressed="${selected===c}"`:''} ${c.total?'':`disabled aria-label="${esc(c.name)} has no recorded attendance"`} title="${esc(c.name)}">
       <span class="bar-copy"><span>${esc(c.name)}</span>
       ${compact?`<small class="${stat.number?'':statusClass(stat.status)}">${stat.number} left${stat.number?'':' · '+stat.status.toLowerCase()}</small>`:
         `${statusBadge(c)}<strong>${stat.number}</strong>`}</span>
@@ -296,13 +303,12 @@ function trackerPage(){
     .map(({c,i})=>subjectSafety(c,i));
   return `${trackerTabs()}<div class="desktop-only">${pageTitle('Attendance Tracker',`Your minimum is ${limit}% in each subject.`,studyActions())}</div>
     <div class="tracker-grid"><section class="course-list"><h2>Subject Attendance</h2>
-      ${rows.slice(0,3).join('')||'<div class="surface no-rows">Add a subject to track attendance.</div>'}
+      ${rows.join('')||'<div class="surface no-rows">Add a subject to track attendance.</div>'}
       ${portalStatus()}
-      ${rows.slice(3).join('')}
       <div class="phone-only">${studyActions()}</div>
     </section><aside>
       <div class="surface overall-panel"><h2>Overall Attendance</h2>
-      ${dial(percentage(enrolled),`<strong>${pctLabel(enrolled)}</strong>${statusBadge(enrolled)}`)}
+      ${dial(percentage(enrolled),`<strong>${pctLabel(enrolled)}</strong>${overallStatusBadge()}`)}
       <p>${enrolled.present} present · ${enrolled.total-enrolled.present} absent · ${enrolled.total} total</p>
       <button data-go="chutti" class="primary wide">Chutti Calculator ${icon('arrow',16)}</button></div>
       <div class="desktop-only">${portalStatus()}</div>

@@ -1,12 +1,10 @@
 /* Student account and course workspace */
-:root{--accent:#087963;--muted:#536d68;--grad:linear-gradient(110deg,#08735f,#008567)}
-html[data-theme=dark]{--accent:#70dfbb;--green:#70dfbb}
 html[data-theme=dark] .auth-error{color:#ffa59c}
-html[data-theme=dark] .chips [aria-pressed=true],html[data-theme=dark] nav [aria-current]{background:#1f473b;color:#91f3d3}
-html[data-theme=dark] .chips [aria-pressed=true] b{background:#123b32}
+html[data-theme=dark] .chips [aria-pressed=true],html[data-theme=dark] nav [aria-current]{background:var(--pale);color:var(--accent)}
+html[data-theme=dark] .chips [aria-pressed=true] b{background:var(--accent-shadow)}
 html[data-theme=dark] .updated{color:var(--muted)}
 html[data-theme=dark] .campus{filter:saturate(.78) brightness(.73)}
-html[data-theme=dark] :is(input:not([type=checkbox]),select){color-scheme:dark;border-color:#345048}
+html[data-theme=dark] :is(input:not([type=checkbox]),select){color-scheme:dark;border-color:var(--line)}
 html:has(body.still){scroll-behavior:auto}
 :where(.menu-item,.course-row,.task-row,.summary-line,.hero,.focus) :is(strong,small,span,h1){overflow-wrap:anywhere}
 :is(.card,.two-cols>*,.grid>*,.menu-item span,.course-row strong,.form-field){min-width:0}
@@ -19,11 +17,11 @@ button:disabled{cursor:wait}
 .auth-shell{display:grid;grid-template-columns:1.08fr 1fr;align-items:center;width:min(1080px,100%);
   overflow:hidden;position:relative;border-radius:32px;background:var(--card-bg);box-shadow:var(--shadow-lg);border:1px solid var(--line)}
 .auth-scene{position:relative;isolation:isolate;align-self:stretch;overflow:hidden;min-height:624px;
-  padding:clamp(28px,4vw,56px);background:linear-gradient(155deg,#ebfcf1,#b5eadf 65%,#a4dfd7)}
+  padding:clamp(28px,4vw,56px);background:var(--grad-soft)}
 .auth-copy{margin-top:clamp(45px,5vw,72px)}
-.auth-copy strong{display:block;letter-spacing:-.062em;line-height:1.06;font-size:clamp(38px,4.2vw,59px);color:#123f36}
-.auth-copy span{color:#097459}
-.auth-copy p{color:#305e52;max-width:325px;font-size:17px;margin-top:16px}
+.auth-copy strong{display:block;letter-spacing:-.062em;line-height:1.06;font-size:clamp(38px,4.2vw,59px);color:var(--blue-deep)}
+.auth-copy span{color:var(--accent)}
+.auth-copy p{color:var(--muted);max-width:325px;font-size:17px;margin-top:16px}
 .landscape{position:absolute;bottom:0;right:0;height:46%;width:100%;z-index:-1;mask-image:linear-gradient(transparent,#000 28%)}
 .landscape .campus{width:160%;margin-left:-49%}
 .auth-shell .login{padding:60px clamp(36px,5vw,72px) 45px;min-width:0}
@@ -39,10 +37,10 @@ button:disabled{cursor:wait}
 .field-box>svg{position:absolute;left:15px;pointer-events:none}
 .field-box .square{position:absolute;right:3px}
 .field-box input:not([type=checkbox]){border-radius:12px;padding:12px 42px;min-height:49px;font-weight:470;color:var(--ink)}
-html[data-theme=dark] .auth-scene{background:linear-gradient(135deg,#153f35,#1a594b)}
+html[data-theme=dark] .auth-scene{background:var(--grad-soft)}
 html[data-theme=dark] .auth-copy strong{color:var(--ink)}
 html[data-theme=dark] .auth-copy span{color:var(--accent)}
-html[data-theme=dark] .auth-copy p{color:#c3e7dc}
+html[data-theme=dark] .auth-copy p{color:var(--muted)}
 
 /* Portal picker and review */
 .portal-title,.portal-layout{max-width:990px;margin:auto;display:flex;gap:var(--gap);align-items:flex-start;justify-content:space-between}

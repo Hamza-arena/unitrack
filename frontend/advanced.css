@@ -1,24 +1,14 @@
 /* UniTrack Advanced — premium mobile feel layer over style.css.
    Backend contract untouched. Reduced-motion respected at the end. */
-:root{
-  --grad:linear-gradient(120deg,#087963,#10ae8a 55%,#2ec4a6);
-  --grad-soft:linear-gradient(120deg,#d9f6ec,#e6f8f0 45%,#d3f0e6);
-  --shadow:0 10px 30px #123e3612,0 2px 6px #123e360a;
-  --shadow-lg:0 22px 48px #123e3622,0 4px 12px #123e3612;
-  --glass:#ffffffd9;
-  --card-bg:#ffffff;
-  --field-bg:#ffffff;
-  --ease:cubic-bezier(.22,.9,.28,1);
-}
 html{scroll-behavior:smooth}
 body{background:
-  radial-gradient(900px 480px at 85% -10%,#b9ecd9 0,transparent 60%),
-  radial-gradient(760px 420px at -10% 12%,#d7f3e8 0,transparent 55%),
+  radial-gradient(900px 480px at 85% -10%,var(--page-glow) 0,transparent 60%),
+  radial-gradient(760px 420px at -10% 12%,var(--page-glow-2) 0,transparent 55%),
   var(--paper);min-height:100svh;transition:background .35s ease,color .35s ease}
-::selection{background:#10ae8a55}
+::selection{background:var(--focus-glow)}
 /* Glass chrome */
 #header{background:var(--glass);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);position:sticky;top:0;z-index:6}
-#dock{background:var(--glass)!important;backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5);box-shadow:0 -8px 30px #123e3614}
+#dock{background:var(--glass)!important;backdrop-filter:blur(18px) saturate(1.5);-webkit-backdrop-filter:blur(18px) saturate(1.5);box-shadow:0 -8px 30px var(--shadow-lg)}
 #dock button{transition:transform .18s var(--ease),color .18s,background .18s}
 #dock button:active{transform:scale(.9)}
 #dock [aria-current]{color:var(--green);position:relative}
@@ -28,12 +18,12 @@ body{background:
 @media(hover:hover){.card:hover{transform:translateY(-3px);box-shadow:var(--shadow-lg)}}
 button{transition:transform .15s var(--ease),background-color .18s,color .18s,box-shadow .2s}
 button:active{transform:scale(.96)}
-.primary{background:var(--grad);box-shadow:0 8px 20px #08796338;position:relative;overflow:hidden}
+.primary{background:var(--grad);box-shadow:0 8px 20px var(--accent-shadow);position:relative;overflow:hidden}
 .primary:after{content:'';position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,#ffffff45 50%,transparent 70%);transform:translateX(-120%);transition:transform .6s var(--ease)}
-@media(hover:hover){.primary:hover:after{transform:translateX(120%)}.primary:hover{transform:translateY(-2px);box-shadow:0 12px 26px #08796345}}
+@media(hover:hover){.primary:hover:after{transform:translateX(120%)}.primary:hover{transform:translateY(-2px);box-shadow:0 12px 26px var(--accent-shadow-hover)}}
 .primary:active{transform:scale(.97)}
 .chips button{transition:all .2s var(--ease)}
-.chips [aria-pressed=true]{background:var(--grad);color:#fff;box-shadow:0 6px 16px #08796333}
+.chips [aria-pressed=true]{background:var(--grad);color:#fff;box-shadow:0 6px 16px var(--accent-shadow)}
 .chips [aria-pressed=true] b{background:#ffffff38;color:#fff}
 nav [aria-current]{background:var(--grad-soft)}
 .course-icon{box-shadow:inset 0 0 0 1px #123e360d,0 6px 14px #123e3614;transition:transform .2s var(--ease)}
@@ -42,7 +32,7 @@ nav [aria-current]{background:var(--grad-soft)}
 @media(hover:hover){.task-row:hover,.menu-item:hover{background:#0ba7810d}}
 /* Hero */
 .hero{background:var(--grad-soft);box-shadow:var(--shadow)}
-.hero h1{background:linear-gradient(100deg,#0c3f35,#087963 60%,#0a9a7c);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero h1{background:var(--grad-deep);-webkit-background-clip:text;background-clip:text;color:transparent}
 .priority{box-shadow:var(--shadow);animation:ut-pulse-soft 2.6s ease-in-out infinite}
 @keyframes ut-pulse-soft{0%,100%{box-shadow:0 6px 18px #ee695f22}50%{box-shadow:0 10px 26px #ee695f3d}}
 /* Page transitions + stagger */
@@ -72,11 +62,11 @@ nav [aria-current]{background:var(--grad-soft)}
 @keyframes ut-shimmer{to{background-position:-120% 0}}
 /* Inputs */
 input:not([type=checkbox]),select{background:var(--field-bg);transition:border-color .18s,box-shadow .18s,transform .18s}
-input:not([type=checkbox]):focus,select:focus{outline:none;border-color:var(--teal);box-shadow:0 0 0 4px #10ae8a2b;transform:translateY(-1px)}
+input:not([type=checkbox]):focus,select:focus{outline:none;border-color:var(--teal);box-shadow:0 0 0 4px var(--focus-glow);transform:translateY(-1px)}
 dialog{background:var(--card-bg);box-shadow:var(--shadow-lg)}
 dialog[open]{animation:ut-sheet .3s var(--ease) both}
 @keyframes ut-sheet{from{opacity:0;transform:translateY(26px) scale(.98)}to{opacity:1;transform:none}}
-#toast{background:linear-gradient(120deg,#0c3f35,#087963);box-shadow:var(--shadow-lg);border-radius:16px}
+#toast{background:var(--grad-deep);box-shadow:var(--shadow-lg);border-radius:16px}
 .login.card{box-shadow:var(--shadow-lg)}
 /* Portal connect / review */
 .portal-hero{background:var(--grad-soft);border-radius:var(--radius);padding:var(--pad);box-shadow:var(--shadow);margin-bottom:var(--gap)}
@@ -97,39 +87,34 @@ dialog form [role=alert]{overflow-wrap:anywhere}
 .badge-line{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .spin-slow svg{animation:ut-spin 1s linear infinite}
 @keyframes ut-spin{to{transform:rotate(1turn)}}
-/* Dark theme */
-html[data-theme=dark]{--ink:#e8f2ef;--muted:#9db4ae;--line:#243b36;--paper:#0d1715;--pale:#17332c;
-  --glass:#101d1acc;--card-bg:#14211e;--field-bg:#101d1a;
-  --grad-soft:linear-gradient(120deg,#123c32,#173f34 50%,#0f332a);
-  --shadow:0 10px 30px #00000055;--shadow-lg:0 22px 48px #00000077;color:var(--ink)}
-html[data-theme=dark] body{background:radial-gradient(900px 480px at 85% -10%,#14503f66 0,transparent 60%),radial-gradient(760px 420px at -10% 12%,#0f3a3066 0,transparent 55%),var(--paper)}
-html[data-theme=dark] .brand{color:#d9f6ec}
-html[data-theme=dark] nav button{color:#b7cbc5}
-html[data-theme=dark] .hero h1{background:linear-gradient(100deg,#eafff6,#7fe3c3);-webkit-background-clip:text;background-clip:text}
-html[data-theme=dark] .hero p{color:#c4ddd4}html[data-theme=dark] .hero b{color:#fff}
-html[data-theme=dark] .date{color:#9fd8c4}
-html[data-theme=dark] .chips button{background:#1a2c28;color:#b7cbc5}
-html[data-theme=dark] .track{background:#223630}html[data-theme=dark] .ring .base{stroke:#223630}
-html[data-theme=dark] .task-row+.task-row,html[data-theme=dark] .menu-item+.menu-item,html[data-theme=dark] .course-row+.course-row,html[data-theme=dark] .event+.event,html[data-theme=dark] .setting+.setting{border-color:#1e322d}
-html[data-theme=dark] .result,html[data-theme=dark] .note,html[data-theme=dark] .demo-note,html[data-theme=dark] .month button,html[data-theme=dark] .ack{background:#101d1a}
-html[data-theme=dark] .focus{background:#2a2113;border-color:#4a3a1c}
-html[data-theme=dark] .activity .chips{background:#1a2c28}
-html[data-theme=dark] .activity .chips [aria-pressed=true]{background:#243b36;color:#e8f2ef}
-html[data-theme=dark] .sk{background:linear-gradient(100deg,#1a2c28 40%,#243b36 50%,#1a2c28 60%);background-size:220% 100%}
-html[data-theme=dark] .legend div{color:#b7cbc5}
+/* Dark theme uses the same blue/lavender tokens from style.css. */
+html[data-theme=dark] .brand{color:var(--ink)}
+html[data-theme=dark] nav button{color:var(--muted)}
+html[data-theme=dark] .hero h1{background:var(--grad-deep);-webkit-background-clip:text;background-clip:text}
+html[data-theme=dark] .hero p{color:var(--muted)}html[data-theme=dark] .hero b{color:var(--ink)}
+html[data-theme=dark] .date{color:var(--accent)}
+html[data-theme=dark] .chips button{background:var(--field-bg);color:var(--muted)}
+html[data-theme=dark] .track{background:var(--rail)}html[data-theme=dark] .ring .base{stroke:var(--rail)}
+html[data-theme=dark] .task-row+.task-row,html[data-theme=dark] .menu-item+.menu-item,html[data-theme=dark] .course-row+.course-row,html[data-theme=dark] .event+.event,html[data-theme=dark] .setting+.setting{border-color:var(--line)}
+html[data-theme=dark] .result,html[data-theme=dark] .note,html[data-theme=dark] .demo-note,html[data-theme=dark] .month button,html[data-theme=dark] .ack{background:var(--field-bg)}
+html[data-theme=dark] .focus{background:var(--card-bg);border-color:var(--line)}
+html[data-theme=dark] .activity .chips{background:var(--field-bg)}
+html[data-theme=dark] .activity .chips [aria-pressed=true]{background:var(--pale);color:var(--ink)}
+html[data-theme=dark] .sk{background:linear-gradient(100deg,var(--field-bg) 40%,var(--rail) 50%,var(--field-bg) 60%);background-size:220% 100%}
+html[data-theme=dark] .legend div{color:var(--muted)}
 html[data-theme=dark] .summary-line>span:first-child,html[data-theme=dark] .course-row strong{color:var(--ink)}
-html[data-theme=dark] dialog .square{background:#1a2c28}
-html[data-theme=dark] .login .profile{background:#101d1a}
+html[data-theme=dark] dialog .square{background:var(--pale)}
+html[data-theme=dark] .login .profile{background:var(--field-bg)}
 /* Reduced motion / Motion toggle */
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 body.still *,body.still *:before,body.still *:after{animation:none!important;transition:none!important}
 .hero-actions{flex-wrap:wrap;row-gap:8px}
 @media(max-width:700px){.hero-actions{gap:10px}.hero .primary{flex:none}.hero .updated{flex-basis:100%}}
-html[data-theme=dark] .square:hover,html[data-theme=dark] nav button:not([aria-current]):hover{background:#1e352f}
+html[data-theme=dark] .square:hover,html[data-theme=dark] nav button:not([aria-current]):hover{background:var(--pale)}
 html[data-theme=dark] .chips [aria-pressed=true]{background:var(--grad);color:#fff}
-html[data-theme=dark] .link,html[data-theme=dark] .updated{color:#45d6ab}
-html[data-theme=dark] .priority{background:#38201c;color:#ffb4a8}
-html[data-theme=dark] .priority small{color:#e8a79c}
+html[data-theme=dark] .link,html[data-theme=dark] .updated{color:var(--accent)}
+html[data-theme=dark] .priority{background:var(--negative-bg);color:var(--negative)}
+html[data-theme=dark] .priority small{color:var(--negative)}
 html[data-theme=dark] .safe,html[data-theme=dark] .submitted{--tint:#123c30;--dark:#4ade9e}
 html[data-theme=dark] .warning,html[data-theme=dark] .pending{--tint:#3a2c12;--dark:#f5c15c}
 html[data-theme=dark] .urgent,html[data-theme=dark] .short,html[data-theme=dark] .missed{--tint:#3a1f1c;--dark:#ff9d92}
