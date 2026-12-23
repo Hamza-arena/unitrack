@@ -1,0 +1,5 @@
+# Dependencies for the raw-grabber, extraction, insights API, and browser flow.
+beautifulsoup4>=4.12,<5
+fastapi>=0.110,<1
+pydantic>=2,<3
+playwright>=1.50,<2
