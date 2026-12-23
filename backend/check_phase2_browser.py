@@ -13,6 +13,7 @@ sys.path[:0] = [str(ROOT / "backend" / "src"), str(ROOT / "backend" / "tests")]
 
 from test_erp_odoo import FakeErpTransport
 from test_moodle_lms import FakeMoodleTransport
+from test_portal_scraper import FakePortal
 from unitrack.auth import AuthService
 from unitrack.http_api import make_server
 from unitrack.portal_scraper import PortalScraperFlow
@@ -24,6 +25,8 @@ class CombinedTransport:
     def __init__(self):
         self.lms = FakeMoodleTransport()
         self.erp = FakeErpTransport()
+        self.generic = FakePortal()
+        self.generic.users = {"student1": "simulated-secret"}
 
     def request(self, method, url, **kwargs):
         host = urlsplit(url).hostname
@@ -31,6 +34,8 @@ class CombinedTransport:
             return self.lms.request(method, url, **kwargs)
         if host == "erp.superior.edu.pk":
             return self.erp.request(method, url, **kwargs)
+        if host and host.endswith("northgate.example"):
+            return self.generic.request(method, url, **kwargs)
         raise AssertionError(f"Unexpected simulated host: {host}")
 
 

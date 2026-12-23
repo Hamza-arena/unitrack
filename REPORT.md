@@ -84,7 +84,7 @@
 - `python -m unittest discover -s backend/tests -v` — **219 tests, OK** (elevated run for Windows temporary SQLite fixtures).
 - `python -m unittest backend.tests.test_portal_pairing_followups backend.tests.test_portal_pairing_ui_followups -v` — **7 tests, OK**.
 - `.venv/Scripts/python.exe backend/check_portal_pairing_ui.py` — **passed** through the real local `portal.js` buttons, with simulated LMS/ERP pages and a second `private_app` restart; no real credentials or portals.
-- `.venv/Scripts/python.exe backend/check_phase2_browser.py` — **passed** the tracked hosted UI check at **1280px and 390px**, including the visible same-university address confirmation.
+- `.venv/Scripts/python.exe backend/check_phase2_browser.py` — **passed** the tracked hosted UI check at **1280px and 390px**, including visible same-university address confirmation and a non-Superior skip/reopen/second-link flow.
 - `node --check frontend/app.js`, `node --check frontend/portal.js`, and `python -m py_compile` — **passed**.
 - Existing browser checks remain simulated; no CAPTCHA/OTP was bypassed and no portal password was stored or logged.
 

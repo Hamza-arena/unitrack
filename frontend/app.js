@@ -910,7 +910,10 @@ const commands = {
     if(matchMedia('(min-width: 801px)').matches) $('#portal-form input:not([type=hidden])')?.focus({preventScroll:true});
   },
   'skip-second-portal'(){
-    portalPairing=false; portalPairOffer=false; navigate('overview');
+    // Skipping only closes the prompt. Keep the offer in account state so
+    // reopening Portal Connection later still lets a non-Superior student
+    // add the second address without starting over.
+    portalPairing=false; navigate('overview');
   },
   'review-kind'(id){
     document.querySelectorAll('[data-cmd=review-kind]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
